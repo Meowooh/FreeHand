@@ -13,9 +13,9 @@ import unicodedata
 
 LABELS = {"ask": "询问我", "auto": "替我决定", "full": "完全访问"}
 ROWS = [
-    ("询问我", "项目沙箱 · 需要额外权限时由你批准"),
-    ("替我决定", "项目沙箱 · 由 Decisions API 审批，拿不准就拒绝"),
-    ("完全访问", "关闭本会话的命令沙箱和审批，使用当前用户权限"),
+    ("询问我", "额外权限由你批准"),
+    ("替我决定", "自动审批，拿不准时询问你"),
+    ("完全访问", "关闭命令沙箱和审批"),
 ]
 _dialog_lock = threading.Lock()
 
@@ -98,7 +98,7 @@ def original_bash(command, env=None):
     return [shutil.which("bash") or "/bin/bash", "-lc", command], env
 
 
-def ask(context, request, project):
+def ask(context, request, project, *, uncertain=False):
     if not context or not context.get("command") or not project:
         return False, "missing or sensitive command context"
     kind = request["kind"]
@@ -112,6 +112,7 @@ def ask(context, request, project):
                f"\n\n命令\n{display_text(context['command'])}")
     if len(message) > 1100:
         return False, "command too long to display safely"
-    if dialog("Freehand · 请求额外权限", message, "允许这一次"):
+    title = "Freehand · 自动审批无法确定，请你决定" if uncertain else "Freehand · 请求额外权限"
+    if dialog(title, message, "允许这一次"):
         return True, "approved"
     return False, "declined or local approval unavailable"

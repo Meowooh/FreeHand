@@ -72,7 +72,7 @@ def host_pattern(value):
 
 
 @contextmanager
-def session(project, install, srt, reviewer, *, hosts=(), review_roots=()):
+def session(project, install, srt, reviewer, *, hosts=(), review_roots=(), interactive=False):
     global _active
     if _active is not None or sys.platform != "darwin":
         raise RuntimeError("无效的沙箱会话")
@@ -85,7 +85,7 @@ def session(project, install, srt, reviewer, *, hosts=(), review_roots=()):
     allowed = [host_pattern(h) for h in hosts]
     with tempfile.TemporaryDirectory(prefix="fhs-", dir="/private/tmp") as temp:
         private = Path(temp)
-        with decisions.broker(private, reviewer) as ipc:
+        with decisions.broker(private, reviewer, interactive=interactive) as ipc:
             _active = root, install, runner, private, ipc, roots, allowed
             try:
                 yield

@@ -16,7 +16,9 @@ function ask(broker, context, request) {
       resolve(answer);
     }
     const fail = () => finish({allow:false, reason:"review unavailable"});
-    const deadline = setTimeout(fail, broker.reviewer === "ask" ? 51000 : 16000);
+    // An interactive auto-review may need both the API budget and a local confirmation.
+    const budget = broker.reviewer === "ask" ? 51000 : (broker.interactive ? 68000 : 16000);
+    const deadline = setTimeout(fail, budget);
     client.setEncoding("utf8");
     client.on("error", fail).on("end", fail);
     client.on("connect", () => {

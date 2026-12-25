@@ -204,3 +204,17 @@ def review_checks(runtime, policy, install, srt):
                     "restore project sandbox")
             require("403" in run(cmd) and reviewer.calls == 5 and prompt.call_count == 3, "automatic review")
         print("通过  /permissions 三种权限、取消授权、模拟手动审批不调用 API、单次放行和恢复沙箱")
+
+        ambiguous = decisions.Reviewer("synthetic-key", lambda *_: (response("uncertain"), ""))
+        with policy.session(root, install, srt, ambiguous, review_roots=[other], interactive=True), \
+                patch.object(permissions, "dialog", side_effect=[True, False, False]) as prompt:
+            result = run("cat ../other/fixture.txt", read_file=str(f))
+            require("changed" in result, result)
+            require("changed" not in run("cat ../other/fixture.txt"), "approval persisted beyond one command")
+            result = run("cat ../other/fixture.txt", read_file=str(f))
+            require("[exit 126," in result, result)
+            require("403" in run(cmd), "network fallback ignored refusal")
+            require(prompt.call_count == 3 and ambiguous.calls == 3, "unexpected fallback count")
+            require("自动审批无法确定" in prompt.call_args.args[0], "missing handoff reason")
+            require(agent.permission_mode == "auto", "one-time decision changed session mode")
+        print("通过  自动审批不确定时转交用户、允许一次、下次重新询问、拒绝后不扩大权限")

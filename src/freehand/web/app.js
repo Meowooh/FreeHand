@@ -2945,9 +2945,9 @@ async function drawService(name, fresh = false) {
 }
 
 const commandModes = [
-  { value: "ask", label: "询问我", detail: "使用项目沙箱。需要额外权限时，弹窗询问你，不调用审批 API。" },
-  { value: "auto", label: "替我决定", detail: "使用项目沙箱。由 Decisions API 审批额外权限，拿不准或服务不可用时拒绝。" },
-  { value: "full", label: "完全访问", detail: "命令可以联网和读写项目外文件，关闭命令沙箱和审批。需再次确认。" }
+  { value: "ask", label: "询问我", detail: "额外权限由你批准" },
+  { value: "auto", label: "替我决定", detail: "自动审批，拿不准时询问你" },
+  { value: "full", label: "完全访问", detail: "关闭命令沙箱和审批" }
 ];
 const currentPermissions = () => (view.state || view.overview)?.permission_mode;
 function drawPermissions() {
@@ -2962,15 +2962,36 @@ function drawPermissions() {
 }
 
 let choosingPermissions = false;
-async function pickPermissions() {
-  if (choosingPermissions || !currentPermissions()) return;
+function pickPermissions() {
+  const anchor = $("permissions");
+  const initial = view.session, cwd = view.cwd, current = currentPermissions();
+  if (choosingPermissions || !current) return;
+  if (atWork(view.state) || view.shelling) return toast("请先结束当前任务，再切换命令权限。");
+  const rows = commandModes.map(({ value, label, detail }) => {
+    const line = el("span", "permission-option");
+    const name = el("span", "menu-label", label);
+    if (value === current) name.append(icon("check"));
+    line.append(name, el("span", "permission-note", detail));
+    const select = () => {
+      if (initial !== view.session || cwd !== view.cwd || current !== currentPermissions()) return;
+      if (value !== current) return changePermissions(value);
+    };
+    return [line, select, value === "full" ? "danger" : ""];
+  });
+  const menu = popMenu(anchor, rows, "permissions-menu");
+  if (!menu) return;
+  menu.setAttribute("aria-label", "当前会话的命令权限");
+  menu.querySelectorAll("button").forEach((button, i) => {
+    button.setAttribute("role", "menuitemradio");
+    button.setAttribute("aria-checked", String(commandModes[i].value === current));
+  });
+}
+
+async function changePermissions(mode) {
+  if (choosingPermissions) return;
   if (atWork(view.state) || view.shelling) return toast("请先结束当前任务，再切换命令权限。");
   choosingPermissions = true;
   try {
-    const initial = view.session, cwd = view.cwd, current = currentPermissions();
-    const mode = await choose("命令权限", "只影响当前会话的模型命令和 ! 命令。",
-      commandModes.map(m => ({ ...m, current: m.value === current })));
-    if (!mode || mode === current || initial !== view.session || cwd !== view.cwd) return;
     if (!(await ensureSession())) return;
     const id = view.session;
     const result = await api(at("permissions"), { mode });

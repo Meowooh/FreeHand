@@ -20,16 +20,9 @@ def sandbox_dir() -> Path:
 
 
 def pick_mode(args):
-    if args.permission_mode:
-        return args.permission_mode
-    if args.command or args.task is not None or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return "auto"
-    from freehand import style, tui
-    palette = style.PALETTES[style.detect(session.load_settings().get("theme"))]
-    selection = tui.select("Freehand · 命令权限", permissions.ROWS, initial=1, filterable=False,
-                           subtitle="仅本次启动 · 进入会话后用 /permissions 切换 · Esc 退出",
-                           style=style.pt_style(palette))
-    return None if selection is None else tuple(permissions.LABELS)[selection]
+    # The composer and /permissions own interactive changes. Only an explicit
+    # command-line option can change the startup default.
+    return args.permission_mode or "auto"
 
 
 def probe(root):
@@ -56,7 +49,7 @@ def policy_options():
 
 
 @contextmanager
-def startup(mode, project, background=False):
+def startup(mode, project, background=False, *, interactive=False):
     # A user who explicitly selected full access can still work without Node, a
     # Keychain item, or a functional sandbox. Start the sandbox once on switching back.
     reviewer = decisions.OnDemandReviewer()
@@ -73,7 +66,7 @@ def startup(mode, project, background=False):
                 folder = sandbox_dir()
                 with ExitStack() as trial:
                     trial.enter_context(srt_policy.session(project, folder, folder / "guard-runner.mjs",
-                                                           reviewer, **policy_options()))
+                                                           reviewer, interactive=interactive, **policy_options()))
                     if project is None:
                         with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="freehand-test-") as tmp:
                             probe(Path(tmp))
@@ -102,8 +95,8 @@ def run(args, dispatch):
         decisions.configure_key()
         return 0
     mode = pick_mode(args)
-    if mode is None:
-        return 0
     web = args.command == "web"
-    with startup(mode, None if web else Path.cwd(), web and args.background):
+    # The desktop daemon has no TTY. Batch invocations must not block on a dialog.
+    interactive = web or (args.task is None and sys.stdin.isatty() and sys.stdout.isatty())
+    with startup(mode, None if web else Path.cwd(), web and args.background, interactive=interactive):
         return dispatch(args)

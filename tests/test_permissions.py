@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from freehand import access, cli, style, tui
+from freehand import access, cli, tui
 from freehand.runtime import decisions, permissions
 
 
@@ -13,16 +13,14 @@ def options(**kwargs):
     return SimpleNamespace(**dict(dict(command=None, task=None, permission_mode=None), **kwargs))
 
 
-@pytest.mark.parametrize("picked, mode", [(0, "ask"), (1, "auto"), (2, "full"), (None, None)])
-def test_interactive_choice(monkeypatch, tmp_path, picked, mode):
-    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path))
+@pytest.mark.parametrize("flag, mode", [(None, "auto"), ("ask", "ask"), ("auto", "auto"), ("full", "full")])
+def test_interactive_start_has_no_permission_dialog(monkeypatch, flag, mode):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    choose = Mock(return_value=picked)
+    choose = Mock(side_effect=AssertionError("unexpected permission dialog at startup"))
     monkeypatch.setattr(tui, "select", choose)
-    monkeypatch.setattr("freehand.style.detect", lambda *_: next(iter(style.PALETTES)))
-    assert access.pick_mode(options()) == mode
-    assert choose.call_args.kwargs["initial"] == 1
+    assert access.pick_mode(options(permission_mode=flag)) == mode
+    choose.assert_not_called()
 
 
 def test_noninteractive_and_web_never_infer_full_access(monkeypatch):
@@ -61,3 +59,47 @@ def test_permission_decline_never_approves(monkeypatch):
     auto = decisions.Reviewer("test", lambda *_: (None, "HTTP 429"))
     assert not auto.review({"task": "demo"}, request)[0]
     assert auto.calls == 1
+
+
+@pytest.mark.parametrize("choice,score,interact,approve,expected,ask", [
+    ("allow", .99, True, False, True, False),
+    ("deny", .99, True, True, False, False),
+    ("uncertain", .99, True, True, True, True),
+    ("uncertain", .99, True, False, False, True),
+    ("allow", .65, True, True, True, True),
+    ("deny", .65, True, True, True, True),
+    ("allow", .65, False, True, False, False),
+    ("uncertain", .99, False, True, False, False),
+    ("invalid", .99, True, True, False, False),
+])
+def test_decision_handoff(monkeypatch, choice, score, interact, approve, expected, ask):
+    from freehand.runtime import checks
+    prompt = Mock(return_value=approve)
+    monkeypatch.setattr(permissions, "dialog", prompt)
+    reviewer = decisions.Reviewer("synthetic-test", lambda *_: (checks.response(choice, score), ""))
+    request = {"reviewer": "auto", "project": "/tmp/example", "context": {"command": "fetch", "task": "test"},
+               "request": {"kind": "network", "host": "example.invalid", "port": 443}}
+    allowed, reason = decisions.adjudicate(reviewer, request, interactive=interact)
+    assert allowed is expected and (reason == "approved") is expected
+    assert prompt.called is ask and reviewer.calls == 1
+    if ask:
+        title, message, button = prompt.call_args.args
+        assert "自动审批无法确定" in title and button == "允许这一次"
+        assert "example.invalid:443" in message and "/tmp/example" in message and "fetch" in message
+
+
+@pytest.mark.parametrize("command,task,tty,interactive", [
+    (None, None, True, True),
+    ("web", None, False, True),
+    (None, "scripted", True, False),
+    (None, None, False, False),
+])
+def test_only_desktop_and_interactive_cli_prompt_on_uncertainty(monkeypatch, command, task, tty, interactive):
+    from contextlib import nullcontext
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+    startup = Mock(return_value=nullcontext())
+    monkeypatch.setattr(access, "startup", startup)
+    args = options(command=command, task=task, check_permissions=False, set_decisions_key=False, background=False)
+    access.run(args, lambda a: 0)
+    assert startup.call_args.kwargs["interactive"] is interactive

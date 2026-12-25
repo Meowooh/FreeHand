@@ -20,7 +20,6 @@ const recovery = require("./recovery");
 const { createNotices } = require("./notice");
 const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
 let win = null;
-let permissionArgs = [];
 let unseenTurns = 0;
 let serviceBin = null, restarting = null, serviceStale = false;
 let address = null;                                   // the page's address, token included
@@ -92,8 +91,7 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
 function startServer(bin) {
   return new Promise((resolve, reject) => {
     let out = "", err = "";
-    const run = spawn(bin, [...permissionArgs, "web", "--background"],
-      { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
+    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
     const timer = setTimeout(() => { run.kill();
       reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
     run.on("error", (error) => { clearTimeout(timer); reject(error); });
@@ -260,14 +258,33 @@ function createWindow(url) {
         "permissionMode: document.querySelector('#permissions')?.dataset.mode, " +
         "ready: typeof view !== 'undefined' && Boolean(view.overview), " +
         "signedIn: !location.search.includes('token=')})");
-      if (process.env.FREEHAND_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
+      if (process.env.FREEHAND_DESKTOP_SHOT || process.env.FREEHAND_TEST_PERMISSION_MENU) {
         win.showInactive();
-        await new Promise(resolve => setTimeout(resolve, 1200));
+        await win.webContents.executeJavaScript(`new Promise(resolve => {
+          const start = Date.now();
+          const poll = () => !document.getElementById("splash") || Date.now() - start > 10000
+            ? resolve() : setTimeout(poll, 100);
+          poll();
+        })`);
+      }
+      if (process.env.FREEHAND_TEST_PERMISSION_MENU) {
+        report.inlinePermissions = await win.webContents.executeJavaScript(`(() => {
+          const button = document.querySelector("#composer .bar #permissions");
+          if (!button?.offsetWidth || document.querySelector(".permissions-menu")) return false;
+          button.click();
+          const menu = document.querySelector(".pop.permissions-menu");
+          return menu?.querySelectorAll('[role="menuitemradio"]').length === 3 &&
+            menu.querySelector('[aria-checked="true"] .menu-label')?.textContent === "替我决定";
+        })()`);
+      }
+      if (process.env.FREEHAND_DESKTOP_SHOT) {
+        await new Promise(resolve => setTimeout(resolve, 400));
         fs.writeFileSync(process.env.FREEHAND_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
       }
       console.log(JSON.stringify(report));
       const permissionsReady = process.platform !== "darwin" || report.permissionMode === "auto";
-      app.exit(report.page && report.ready && permissionsReady && report.bridge === "function" ? 0 : 1);
+      const menuReady = !process.env.FREEHAND_TEST_PERMISSION_MENU || report.inlinePermissions;
+      app.exit(report.page && report.ready && permissionsReady && menuReady && report.bridge === "function" ? 0 : 1);
     });
   }
   if (!SMOKE) {
@@ -337,12 +354,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(async () => {
     if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
-    if (process.platform === "darwin" && path.basename(process.env.FREEHAND_BIN || "") !== "freehand-srt") {
-      const mode = SMOKE ? "auto" : await require("./permissions").selectPermissions(dialog);
-      if (!mode) { app.quit(); return; }
-      permissionArgs = ["--permission-mode", mode];
-      process.env.FREEHAND_GUARD_INSTANCE = require("node:crypto").randomUUID();
-    }
+    // Never carry a previously elevated in-memory session into a new app launch.
+    if (process.platform === "darwin") process.env.FREEHAND_GUARD_INSTANCE = require("node:crypto").randomUUID();
     buildMenu();
     await launchWithRecovery();
   });
