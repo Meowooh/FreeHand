@@ -203,7 +203,7 @@ def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_format
     assert package["homepage"] == "https://github.com/microsoft/FreeHand"
     assert package["build"]["linux"]["maintainer"] == "Microsoft Corporation"
     assert package["build"]["publish"] == [{
-        "provider": "github", "owner": "microsoft", "repo": "FreeHand", "releaseType": "draft", "channel": "latest",
+        "provider": "github", "owner": "Meowooh", "repo": "FreeHand", "releaseType": "draft", "channel": "latest",
     }]
 
     source = (WORKFLOWS / "desktop-release.yml").read_text()

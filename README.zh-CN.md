@@ -1,3 +1,6 @@
+> **Apple Silicon 权限版** · [安装、命令权限、同步上游与手动构建](PERMISSIONS.md)
+> 这是非官方分支。下方是上游文档，原版安装命令不包含本分支功能。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-header-dark.svg?v=bold-2">

@@ -39,7 +39,7 @@ from freehand import (__version__, attachments, connections, export, mcp, modeli
                       workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
-from freehand.runtime import auth, providers
+from freehand.runtime import auth, providers, permissions
 from freehand.runtime.agent import plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -456,6 +456,7 @@ class Hub:
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
         return {"version": __version__, "message_modes": ["steer", "queue"],
+                "permission_mode": permissions.default_mode(),
                 "cwd": str(cwd) if cwd else None, "no_project": no_project,
                 "home": str(Path.home()), "sessions": rows,
                 "image_input_max": attachments.INPUT_MAX, "image_max_bytes": attachments.budget(fresh),
@@ -1274,6 +1275,9 @@ class Handler(BaseHTTPRequestHandler):
                 return {"state": c.state()}
             if action == "suggestion":
                 return c.suggest(str(data.get("turn") or ""), cancel=data.get("cancel") is True)
+            if action == "permissions":
+                c.change_permissions(data.get("mode"))
+                return {"state": c.state()}
             if action == "config":
                 c.configure(str(data.get("key")), data.get("value"))
                 return {"state": c.state()}

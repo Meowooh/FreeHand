@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from freehand.runtime import auth, pylaunch
+from freehand.runtime import auth, permissions, pylaunch
 
 # a server with nothing running and no page open this long ends (FREEHAND_WEB_IDLE_S: for tests)
 IDLE_S = float(os.environ.get("FREEHAND_WEB_IDLE_S") or 600)
@@ -28,15 +28,15 @@ START_TIMEOUT_S = 45.0
 
 
 def state_path() -> Path:
-    return auth.home() / "web.json"
+    return auth.home() / "web.guard.json"
 
 
 def build_id() -> str:
     """What this installation's code is: changes with any file of the package, unlike the version number."""
-    if os.environ.get("FREEHAND_WEB_BUILD"):          # for tests: two builds without two installations
-        return os.environ["FREEHAND_WEB_BUILD"]
     root = Path(__file__).resolve().parent
     h = hashlib.sha256()
+    h.update(os.environ.get("FREEHAND_GUARD_INSTANCE", "").encode())
+    h.update(permissions.default_mode().encode())
     if getattr(sys, "frozen", False):
         with open(sys.executable, "rb") as binary:
             for block in iter(lambda: binary.read(1_000_000), b""):
@@ -99,16 +99,17 @@ def ensure(cwd: Path) -> dict[str, Any]:
         while time.time() < end and ping(state) is not None:
             time.sleep(0.1)
     auth.home().mkdir(parents=True, exist_ok=True, mode=0o700)
-    log_path = auth.home() / "web.log"
+    log_path = auth.home() / "web.guard.log"
     try:
         if log_path.exists() and log_path.stat().st_size > 5_000_000:
-            os.replace(log_path, auth.home() / "web.log.1")
+            os.replace(log_path, auth.home() / "web.guard.log.1")
     except OSError:
         pass
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(log_fd, "ab") as log:
-        command = ([sys.executable, "web", "--daemon"] if getattr(sys, "frozen", False)
-                   else pylaunch.module_command("freehand", "web", "--daemon"))
+        args = ["--permission-mode", permissions.default_mode(), "web", "--daemon"]
+        command = ([sys.executable, *args] if getattr(sys, "frozen", False)
+                   else pylaunch.module_command("freehand", *args))
         subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.DEVNULL, env=pylaunch.child_env(),
                          stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
     end = time.time() + START_TIMEOUT_S

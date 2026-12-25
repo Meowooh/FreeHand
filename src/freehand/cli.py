@@ -565,8 +565,8 @@ def ask_trust(cwd: Path) -> bool | None:
     rows = [("Yes, I trust this folder", "its AGENTS.md and project skills are loaded"),
             ("No", "its AGENTS.md and project skills are left out")]
     pick = tui.select("Do you trust the files in this folder?", rows, style=style.pt_style(palette), filterable=False,
-                      subtitle=f"{session.project_key(cwd)}\n Either way, commands run with your permissions: Freehand "
-                               "has no sandbox. Use a container for code you do not trust.")
+                      subtitle=f"{session.project_key(cwd)}\n 命令按当前权限设置执行，完全访问允许读写项目外文件。"
+                               "不信任的项目请使用虚拟机。")
     if pick is None:
         return None
     session.set_trust(cwd, pick == 0)
@@ -635,7 +635,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
     return rc
 
 
-VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env"}
+VALUE_OPTIONS = {"--permission-mode", "-p", "--print", "--model", "--effort", "--provider",
+                 "--api-base", "--api-key-env"}
 
 
 def first_message(argv: list[str], commands: set[str]) -> tuple[list[str], str | None]:
@@ -956,7 +957,10 @@ def cmd_web(args: argparse.Namespace) -> int:
         return daemon.serve(Path.cwd())
     if args.background:
         try:
-            print(json.dumps(daemon.ensure(Path.cwd())), flush=True)
+            state = daemon.ensure(Path.cwd())
+            if state.get("stale"):
+                raise RuntimeError("另一版本的后台仍在运行任务，请等待完成后重新启动。")
+            print(json.dumps(state), flush=True)
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
             return 1
@@ -1228,8 +1232,16 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
+    parser = argparse.ArgumentParser(prog="freehand", allow_abbrev=False,
+                                     description="An agent harness that leaves the decisions to the model. "
                                      "Run without a command for an interactive session in the current directory.")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--permission-mode", choices=("ask", "auto", "full"), help="本次启动的命令权限")
+    group.add_argument("--ask", dest="permission_mode", action="store_const", const="ask", help="询问我")
+    group.add_argument("--auto-review", dest="permission_mode", action="store_const", const="auto", help="替我决定")
+    group.add_argument("--full-access", dest="permission_mode", action="store_const", const="full", help="完全访问")
+    group.add_argument("--set-decisions-key", action="store_true", help="在 macOS 钥匙串保存审批密钥")
+    group.add_argument("--check-permissions", action="store_true", help="离线测试项目沙箱和审批")
     parser.add_argument("--version", action="version", version=f"freehand {__version__}")
     parser.add_argument("-p", "--print", dest="task", metavar="TASK", help="run TASK without the interactive UI; "
                         "activity goes to stderr, the final summary to stdout. `-p -` reads TASK from standard input")
@@ -1371,6 +1383,18 @@ def main(argv: list[str] | None = None) -> int:
     except session.SettingsError as exc:             # going on would mean the defaults, and writing over the file
         print(exc, file=sys.stderr)
         return 2
+    if sys.platform == "darwin" and args.command in (None, "web"):
+        from freehand import access
+        try:
+            return access.run(args, dispatch)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Freehand 已停止，未自动放宽权限。{exc}", file=sys.stderr)
+            return 1
+    return dispatch(args)
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    from freehand import session
     if args.command:
         return int(args.func(args))
     cwd = Path.cwd()

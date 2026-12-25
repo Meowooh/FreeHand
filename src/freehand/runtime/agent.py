@@ -55,7 +55,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import providers as _providers
     from . import compaction as _compaction
     from . import progress as _progress
-    from . import shellenv as _shellenv
+    from . import srt_policy, permissions, shellenv as _shellenv
     from . import calltrace as _trace
     from . import imagefiles as _images
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
@@ -64,7 +64,7 @@ except ImportError:                    # run as a script (container mode): its o
     import providers as _providers  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
-    import shellenv as _shellenv  # noqa: E402
+    import srt_policy, permissions, shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
@@ -311,7 +311,7 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
         "type": "function",
         "name": "bash",
         "description": (
-            f"Run a bash command (bash -lc) as {user} in the workdir from config.json. Returns combined stdout+stderr and the "
+            "Run Bash inside a macOS sandbox restricted to this project. Returns combined stdout+stderr and the "
             "exit code; the process group is killed after timeout_s seconds (default from config.json). For a job that "
             "should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later."
         ),
@@ -319,6 +319,10 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
             "type": "object",
             "properties": {
                 "command": {"type": "string"},
+                "read_file": {"type": "string", "description":
+                              "Optional absolute path to one existing external file under a review root."},
+                "write_file": {"type": "string", "description":
+                               "Request read/write on one existing file under a review root. Use only one field."},
                 "timeout_s": {"type": "integer", "description": "seconds before the command is killed"},
             },
             "required": ["command"],
@@ -721,6 +725,9 @@ class Agent:
 
     def __init__(self, root: Path = H) -> None:
         self.h = root
+        self.guard_task = ""
+        self.guard_root = None
+        self.permission_mode = permissions.default_mode()
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
         self.out_dir = self.log_dir / "outputs"
@@ -783,7 +790,23 @@ class Agent:
 
     @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user, interactive=self._interactive)
+        specs = tool_specs(self.user, interactive=self._interactive)
+        if self.permission_mode == "full":
+            bash = specs[0]
+            bash["description"] = bash["description"].replace(
+                "inside a macOS sandbox restricted to this project", "as the current user without a sandbox")
+            for name in ("read_file", "write_file"):
+                bash["parameters"]["properties"].pop(name, None)
+        return specs
+
+    def set_permission_mode(self, mode):
+        # Only the human-facing CLI and desktop handlers change this transient field.
+        if mode not in permissions.LABELS:
+            raise ValueError("无效的权限选项")
+        if mode != self.permission_mode:
+            permissions.prepare(mode)
+        self.permission_mode = mode
+        self.prompt = self._full_prompt if mode == "full" else self._project_prompt
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -864,6 +887,7 @@ class Agent:
                 if (text, []) in self._inbox:
                     self._inbox.remove((text, []))
         for text in texts:
+            self.guard_task = text
             self.journal("user", text=text, queued=True, steered=True)
             self.observe("delivered", text=text, steered=True)
 
@@ -944,8 +968,19 @@ class Agent:
         # the API whose format transcript.json is in.
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part))
+        self._full_prompt = self.prompt
+        self.prompt += ("\nProject sandbox overrides earlier access instructions. Work inside the selected project. "
+                        "Bash cannot access credentials, transcript files, login profile or write .git. Web requests "
+                        "through the sandbox proxy are reviewed on demand. For a necessary external file, request "
+                        "one absolute read_file OR write_file on the bash call BEFORE running. Such calls are offline. "
+                        "Never automatically replay commands after a partial failure. Do not circumvent denials. "
+                        "The project is writable. Preserve existing work and do not run destructive operations.\n")
+        self.prompt += srt_policy.access_note()
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
+            self._full_prompt += _progress.PROMPT
+        self._project_prompt = self.prompt
+        self.set_permission_mode(self.permission_mode)
 
     def switch_api(self, model: str, provider: str, **settings: Any) -> None:
         """Interactive, between turns: move the session to another API (a /model pick of a model that another API
@@ -1599,21 +1634,28 @@ class Agent:
             return f"bash: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; the command was not run"
         if timeout < 1 or timeout > 86400:
             return f"bash: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
-        cwd = self.cfg.get("workdir") or "/app"
-        Path(cwd).mkdir(parents=True, exist_ok=True)
+        cwd = self.cfg.get("workdir")
+        try:
+            if self.permission_mode == "full":
+                if not cwd or (self.guard_root and Path(cwd).resolve(strict=True) != self.guard_root):
+                    raise ValueError("会话项目与执行路径不一致")
+                env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
+                env["FREEHAND_SESSION"] = str(self.h)
+                argv, env = permissions.original_bash(cmd, env)
+            else:
+                argv, env = srt_policy.command(cwd, cmd, self.out_path(k), task=self.guard_task,
+                                               args=args, bound=self.guard_root, reviewer=self.permission_mode)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f"bash: sandbox unavailable, command refused: {exc}"
         outfile = self.out_path(k)
-        env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
-        env["FREEHAND_SESSION"] = str(self.h)
         if self.pre_bash_hook:
             blocked = self.pre_bash_hook(cmd)
             if blocked:
                 return f"bash: blocked by hook: {blocked}"
         t1 = now()
-        shell = shutil.which("bash") or shutil.which("sh") or "bash"
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            argv = [shell, "-lc", cmd]
             p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, start_new_session=True, env=env)
             with self._cancel_lock:
@@ -1801,6 +1843,7 @@ class Agent:
             if not resumed:
                 tf = self.h / "task.md"
                 task = tf.read_text(encoding="utf-8") if tf.exists() else "No task given."
+                self.guard_task = task
                 self.items = [self.provider.user([{"type": "input_text", "text": task}])]
                 self.save_transcript()
                 self.log(f"start: model={self.cfg['model']} effort={self.cfg['reasoning_effort']} "
@@ -1836,6 +1879,7 @@ class Agent:
                 self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
                 self.flush_notes()
                 self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
+                self.guard_task = text
                 self.journal("user", text=text, images=len(images or []))
                 self.meta["status"] = "running"
                 self.save_transcript()
@@ -1896,6 +1940,7 @@ class Agent:
                 self.items.append(message)
                 if rollback is not None:  # A message arrived while the forced summary was running.
                     rollback[0].append(message)
+                self.guard_task = text
                 self.journal("user", text=text, queued=True, images=len(images))
                 self.observe("delivered", text=text, images=images)
             m["turn"] += 1

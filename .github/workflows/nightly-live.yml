@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   smoke:
+    if: github.repository == 'microsoft/FreeHand'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

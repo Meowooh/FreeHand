@@ -253,12 +253,21 @@ def image_path(text: str, cwd: Path) -> Path | None:
 
 
 def run_shell(command: str, cwd: Path, max_chars: int = 40000,
-              started: Any = None, output: list[bytes] | None = None) -> tuple[int, str]:
-    """Run the person's own `!command` in their shell environment. Returns (exit code, output, middle-truncated).
+              started: Any = None, output: list[bytes] | None = None, *, permission_mode=None) -> tuple[int, str]:
+    """Run the person's own `!command` under the same project policy as model commands.
     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
-    proc = subprocess.Popen(["bash", "-lc", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, start_new_session=True)
+    from freehand.runtime import srt_policy, permissions
+    try:
+        if permission_mode == "full":
+            argv, env = permissions.original_bash(command)
+        else:
+            argv, env = srt_policy.command(cwd, command, reviewer=permission_mode,
+                                           task="Manual shell command requested directly by the user: " + command)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return 126, f"Sandbox unavailable, command refused: {exc}"
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     if started:
         started(proc)
     chunks = output if output is not None else []

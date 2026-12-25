@@ -1,0 +1,117 @@
+"""In-memory chat permissions and local, one-time macOS approvals."""
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+import sys
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import threading
+import unicodedata
+
+LABELS = {"ask": "询问我", "auto": "替我决定", "full": "完全访问"}
+ROWS = [
+    ("询问我", "项目沙箱 · 需要额外权限时由你批准"),
+    ("替我决定", "项目沙箱 · 由 Decisions API 审批，拿不准就拒绝"),
+    ("完全访问", "关闭本会话的命令沙箱和审批，使用当前用户权限"),
+]
+_dialog_lock = threading.Lock()
+
+
+_default = "auto" if sys.platform == "darwin" else "full"
+_protect = None
+
+
+@contextmanager
+def launch(mode, protect):
+    global _default, _protect
+    if mode not in LABELS:
+        raise ValueError("无效的权限选项")
+    previous = _default, _protect
+    _default, _protect = mode, protect
+    try:
+        yield
+    finally:
+        _default, _protect = previous
+
+
+def default_mode():
+    return _default
+
+
+def prepare(mode):
+    if mode != "full" and _protect is not None:
+        _protect()
+
+
+def display_text(text):
+    # Do not allow control codes or right-to-left overrides to hide parts of a command.
+    return "".join(c if unicodedata.category(c) not in {"Cc", "Cf", "Zl", "Zp"}
+                   else ascii(c)[1:-1] for c in text)
+
+
+# Static program. The proposed command is data on stdin, never source code or argv.
+_DIALOG = """
+ObjC.import("Foundation")
+const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+const q = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)))
+const app = Application.currentApplication()
+app.includeStandardAdditions = true
+const result = app.displayDialog(q.message, {
+  withTitle: q.title, buttons: ["拒绝", q.button], defaultButton: "拒绝",
+  cancelButton: "拒绝", givingUpAfter: 45, withIcon: "caution"
+})
+result.gaveUp !== true && result.buttonReturned === q.button ? "approved" : "denied"
+"""
+
+
+def dialog(title, message, button):
+    if len(message) > 1100 or not _dialog_lock.acquire(blocking=False):
+        return False
+    try:
+        result = subprocess.run(
+            ["/usr/bin/osascript", "-l", "JavaScript", "-e", _DIALOG],
+            input=json.dumps(dict(title=title, message=message, button=button)).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=49,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+        return result.returncode == 0 and result.stdout.strip() == b"approved"
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        _dialog_lock.release()
+
+
+def confirm_full(project):
+    return dialog("Freehand · 切换到完全访问？",
+                  "本会话的模型命令和 ! 命令将以你的权限运行，可联网、读取和删除项目外文件。"
+                  "仅在信任项目和任务时继续。\n\n项目\n" + display_text(str(project)),
+                  "开启完全访问")
+
+
+def original_bash(command, env=None):
+    env = dict(os.environ) if env is None else env
+    for name in ("FREEHAND_BIN", "FREEHAND_DECISIONS_API_KEY", "FREEHAND_GUARD_REVIEWER",
+                 "FREEHAND_GUARD_LAUNCHER", "FREEHAND_GUARD_INSTANCE"):
+        env.pop(name, None)
+    return [shutil.which("bash") or "/bin/bash", "-lc", command], env
+
+
+def ask(context, request, project):
+    if not context or not context.get("command") or not project:
+        return False, "missing or sensitive command context"
+    kind = request["kind"]
+    if kind == "network":
+        target = f"访问 {request['host']}:{request['port']}"
+    elif kind in ("file_read", "file_write"):
+        target = ("读取 " if kind == "file_read" else "读写 ") + display_text(request["path"])
+    else:
+        return False, "unsupported permission"
+    message = (f"仅允许本条命令及其子进程{target}？\n\n项目\n{display_text(project)}"
+               f"\n\n命令\n{display_text(context['command'])}")
+    if len(message) > 1100:
+        return False, "command too long to display safely"
+    if dialog("Freehand · 请求额外权限", message, "允许这一次"):
+        return True, "approved"
+    return False, "declined or local approval unavailable"

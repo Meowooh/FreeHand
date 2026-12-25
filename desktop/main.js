@@ -20,6 +20,7 @@ const recovery = require("./recovery");
 const { createNotices } = require("./notice");
 const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
 let win = null;
+let permissionArgs = [];
 let unseenTurns = 0;
 let serviceBin = null, restarting = null, serviceStale = false;
 let address = null;                                   // the page's address, token included
@@ -91,7 +92,8 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
 function startServer(bin) {
   return new Promise((resolve, reject) => {
     let out = "", err = "";
-    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
+    const run = spawn(bin, [...permissionArgs, "web", "--background"],
+      { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
     const timer = setTimeout(() => { run.kill();
       reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
     run.on("error", (error) => { clearTimeout(timer); reject(error); });
@@ -255,13 +257,17 @@ function createWindow(url) {
         "bridge: typeof window.freehandDesktop?.pickFolder, about: document.getElementById('about')?.textContent, " +
         "headerButtons: document.querySelectorAll('.head-tools > button').length, " +
         "workspaceOverview: Boolean(document.querySelector('.workspace-menu.icon')), " +
+        "permissionMode: document.querySelector('#permissions')?.dataset.mode, " +
         "ready: typeof view !== 'undefined' && Boolean(view.overview), " +
         "signedIn: !location.search.includes('token=')})");
       if (process.env.FREEHAND_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
+        win.showInactive();
+        await new Promise(resolve => setTimeout(resolve, 1200));
         fs.writeFileSync(process.env.FREEHAND_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
       }
       console.log(JSON.stringify(report));
-      app.exit(report.page && report.ready && report.bridge === "function" ? 0 : 1);
+      const permissionsReady = process.platform !== "darwin" || report.permissionMode === "auto";
+      app.exit(report.page && report.ready && permissionsReady && report.bridge === "function" ? 0 : 1);
     });
   }
   if (!SMOKE) {
@@ -331,6 +337,12 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(async () => {
     if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
+    if (process.platform === "darwin" && path.basename(process.env.FREEHAND_BIN || "") !== "freehand-srt") {
+      const mode = SMOKE ? "auto" : await require("./permissions").selectPermissions(dialog);
+      if (!mode) { app.quit(); return; }
+      permissionArgs = ["--permission-mode", mode];
+      process.env.FREEHAND_GUARD_INSTANCE = require("node:crypto").randomUUID();
+    }
     buildMenu();
     await launchWithRecovery();
   });
@@ -399,7 +411,6 @@ async function launchWithRecovery() {
         await replayRecovery();
         createWindow(address + (readState().session || ""));
         keepServer(serviceBin);
-        if (!DEVELOPMENT && !SMOKE) setTimeout(() => checkUpdates(), 15000);
         return;
       } catch (failure) { error = failure.message; }
     } else error = "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI for development.";
@@ -450,6 +461,7 @@ ipcMain.handle("ack-ui-state", (event, changes) => {
 });
 let installedUpdates = null;
 async function checkUpdates() {
+  if (process.platform === "darwin") return { message: "此版本通过自己的仓库手动更新。" };
   if (DEVELOPMENT) return { message: "Updates are available in installed releases, not development builds." };
   if (!installedUpdates) {
     const metadata = require("./package.json");
