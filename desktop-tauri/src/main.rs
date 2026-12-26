@@ -247,6 +247,12 @@ fn page(app: &AppHandle, service: Service) -> Result<()> {
         .on_navigation(move |url| navigation(&gate, url))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false);
+    // A covered CI window can suspend the frame callbacks driving the streaming test.
+    #[cfg(feature = "smoke")]
+    {
+        builder = builder
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    }
     builder = match visible_bounds(app, prefs.bounds) {
         Some(b) => builder
             .inner_size(b.width, b.height)

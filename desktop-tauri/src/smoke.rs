@@ -43,7 +43,7 @@ pub fn isolate() {
 
 fn check(window: &WebviewWindow, expression: &str) -> bool {
     let (tx, rx) = mpsc::channel();
-    let js = format!("(()=>{{try {{return !!({expression})}} catch {{return false}}}})()");
+    let js = format!("(()=>{{try {{window.__hiddenFrame?.(); return !!({expression})}} catch {{return false}}}})()");
     if window
         .eval_with_callback(js, move |v| {
             let _ = tx.send(v == "true");
@@ -88,6 +88,24 @@ fn diagnostic(app: &AppHandle) {
             ("bootstrap", "!!window.freehandSavedState"),
             ("overview", "!!view.overview"),
             ("splashGone", "!document.getElementById('splash')"),
+            ("visible", "document.visibilityState === 'visible'"),
+            ("pacingDone", "view.paced.size === 0"),
+            ("waitingFrame", "typeof window.__hiddenFrame === 'function'"),
+            ("pendingPacer", "!!pacer"),
+            ("followingVisible", "window.__checks?.startedVisible"),
+            (
+                "followMeasured",
+                "typeof window.__checks?.following === 'boolean'",
+            ),
+            ("followWasAttached", "window.__checks?.followWasAttached"),
+            (
+                "followReachedBottom",
+                "window.__checks?.followReachedBottom",
+            ),
+            (
+                "readingMeasured",
+                "typeof window.__checks?.reading === 'boolean'",
+            ),
         ] {
             eprintln!("WebKit {key} = {}", check(&page, test));
         }
