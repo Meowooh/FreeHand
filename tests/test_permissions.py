@@ -103,3 +103,61 @@ def test_only_desktop_and_interactive_cli_prompt_on_uncertainty(monkeypatch, com
     args = options(command=command, task=task, check_permissions=False, set_decisions_key=False, background=False)
     access.run(args, lambda a: 0)
     assert startup.call_args.kwargs["interactive"] is interactive
+
+
+def failed_request(monkeypatch, reason, *, interactive=True):
+    monkeypatch.delenv(decisions.KEY_ENV, raising=False)
+    monkeypatch.setattr(decisions, "keychain_key", lambda: "")
+    reviewer = decisions.OnDemandReviewer(interactive=interactive)
+    transport = Mock(return_value=(False, reason))
+    monkeypatch.setattr(decisions.Reviewer, "review", transport)
+    request = dict(reviewer="auto", project="/example", context={"command": "fetch", "task": "test"},
+                   request={"kind": "network", "host": "example.invalid", "port": 443})
+    prompt = Mock(return_value=True)
+    monkeypatch.setattr(permissions, "dialog", prompt)
+    return reviewer, request, prompt, transport
+
+
+@pytest.mark.parametrize("reason,note", [
+    ("HTTP 429 (insufficient_quota)", "额度已用尽"),
+    ("HTTP 429", "速率限制"),
+    ("HTTP 401", "密钥"),
+    ("HTTP 503", "暂时无法使用"),
+    ("Decisions API key unavailable", "密钥"),
+    ("Decisions API unavailable or invalid response", "暂时无法使用"),
+])
+def test_outage_pauses_review_until_explicit_retry(tmp_path, monkeypatch, reason, note):
+    from freehand.runtime.agent import Agent
+    review, req, prompt, transport = failed_request(monkeypatch, reason)
+    with permissions.launch("auto", lambda: None, review):
+        a, b = Agent(tmp_path / "a"), Agent(tmp_path / "b")
+        a.load_prompt()
+        assert decisions.adjudicate(review, req, interactive=True) == (True, "approved")
+        title, message, button = prompt.call_args.args
+        assert note in message and "自动审批不可用" in title and button == "允许这一次"
+        assert "example.invalid" in message and "fetch" in message and "完全访问" not in message
+        assert not decisions.adjudicate(review, req, interactive=True)[0]  # a concurrent, stale wrapper
+        assert transport.call_count == prompt.call_count == 1
+        assert a.permission_mode == b.permission_mode == permissions.default_mode() == "ask"
+        a.set_permission_mode("auto")
+        assert a.permission_mode == "auto" and b.permission_mode == "ask"
+        assert not review.paused and transport.call_count == 1
+        prompt.return_value = False
+        assert not decisions.adjudicate(review, req, interactive=True)[0]
+        assert transport.call_count == 2 and a.permission_mode == "ask"
+
+
+def test_outage_in_batch_does_not_prompt(monkeypatch):
+    review, req, prompt, transport = failed_request(monkeypatch, "HTTP 503", interactive=False)
+    for _ in range(2):
+        assert not decisions.adjudicate(review, req, interactive=False)[0]
+    assert not prompt.called and transport.call_count == 1
+
+
+def test_invalid_results_and_hard_denial_stay_denied(monkeypatch):
+    review, req, prompt, transport = failed_request(monkeypatch, "denied")
+    assert not decisions.adjudicate(review, req, interactive=True)[0]
+    assert not prompt.called and not review.paused
+    transport.return_value = (False, "invalid schema")
+    assert not decisions.adjudicate(review, req, interactive=True)[0]
+    assert review.paused and prompt.call_args.args[-1] == "知道了"

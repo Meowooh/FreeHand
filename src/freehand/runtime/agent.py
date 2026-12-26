@@ -727,7 +727,8 @@ class Agent:
         self.h = root
         self.guard_task = ""
         self.guard_root = None
-        self.permission_mode = permissions.default_mode()
+        self._review_generation = permissions.review_generation()
+        self._permission_mode = permissions.default_mode()
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
         self.out_dir = self.log_dir / "outputs"
@@ -799,13 +800,21 @@ class Agent:
                 bash["parameters"]["properties"].pop(name, None)
         return specs
 
+    @property
+    def permission_mode(self):
+        # Retrying review in one chat must not re-enable it in other affected chats.
+        if self._permission_mode == "auto" and self._review_generation != permissions.review_generation():
+            return "ask"
+        return self._permission_mode
+
     def set_permission_mode(self, mode):
         # Only the human-facing CLI and desktop handlers change this transient field.
         if mode not in permissions.LABELS:
             raise ValueError("无效的权限选项")
         if mode != self.permission_mode:
             permissions.prepare(mode)
-        self.permission_mode = mode
+        self._review_generation = permissions.review_generation()
+        self._permission_mode = mode
         self.prompt = self._full_prompt if mode == "full" else self._project_prompt
 
     # ---- files -------------------------------------------------------------------------------------------------- #

@@ -22,28 +22,37 @@ _dialog_lock = threading.Lock()
 
 _default = "auto" if sys.platform == "darwin" else "full"
 _protect = None
+_reviewer = None
 
 
 @contextmanager
-def launch(mode, protect):
-    global _default, _protect
+def launch(mode, protect, reviewer=None):
+    global _default, _protect, _reviewer
     if mode not in LABELS:
         raise ValueError("无效的权限选项")
-    previous = _default, _protect
-    _default, _protect = mode, protect
+    previous = _default, _protect, _reviewer
+    _default, _protect, _reviewer = mode, protect, reviewer
     try:
         yield
     finally:
-        _default, _protect = previous
+        _default, _protect, _reviewer = previous
+
+
+def review_generation():
+    return _reviewer.generation if _reviewer is not None else 0
 
 
 def default_mode():
+    if _default == "auto" and _reviewer is not None and _reviewer.interactive and _reviewer.paused:
+        return "ask"
     return _default
 
 
 def prepare(mode):
     if mode != "full" and _protect is not None:
         _protect()
+    if mode == "auto" and _reviewer is not None:
+        _reviewer.retry()
 
 
 def display_text(text):
@@ -98,7 +107,7 @@ def original_bash(command, env=None):
     return [shutil.which("bash") or "/bin/bash", "-lc", command], env
 
 
-def ask(context, request, project, *, uncertain=False):
+def ask(context, request, project, *, uncertain=False, outage=""):
     if not context or not context.get("command") or not project:
         return False, "missing or sensitive command context"
     kind = request["kind"]
@@ -110,9 +119,15 @@ def ask(context, request, project, *, uncertain=False):
         return False, "unsupported permission"
     message = (f"仅允许本条命令及其子进程{target}？\n\n项目\n{display_text(project)}"
                f"\n\n命令\n{display_text(context['command'])}")
+    if outage:
+        message = f"{outage}。已切换为「询问我」，沙箱仍开启。恢复后可重新选择「替我决定」。\n\n" + message
     if len(message) > 1100:
+        if outage:
+            dialog("Freehand · 自动审批不可用", f"{outage}。已切换为「询问我」。命令过长，本次已拒绝。", "知道了")
         return False, "command too long to display safely"
     title = "Freehand · 自动审批无法确定，请你决定" if uncertain else "Freehand · 请求额外权限"
+    if outage:
+        title = "Freehand · 自动审批不可用"
     if dialog(title, message, "允许这一次"):
         return True, "approved"
     return False, "declined or local approval unavailable"

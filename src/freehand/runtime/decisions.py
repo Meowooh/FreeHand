@@ -199,18 +199,54 @@ class Reviewer:
             self.slots.release()
 
 
+def outage_message(reason):
+    # Only fixed local strings go into the dialog. Never display an API error body.
+    if "insufficient_quota" in reason or "credit_balance_exhausted" in reason or reason.startswith("HTTP 402"):
+        return "Decisions API 额度已用尽"
+    if reason.startswith("HTTP 429"):
+        return "Decisions API 达到用量或速率限制"
+    if reason == "Decisions API key unavailable" or reason.startswith(("HTTP 401", "HTTP 403")):
+        return "请检查 Decisions API 密钥和访问权限"
+    return "Decisions API 暂时无法使用"
+
+
 class OnDemandReviewer:
     """Ask mode and ordinary local operations never need a Keychain lookup."""
-    def __init__(self):
+    def __init__(self, *, interactive=True):
         self._key = os.environ.pop(KEY_ENV, "").strip()
         self._lock = threading.Lock()
         self._reviewer = None
+        self.interactive = interactive
+        self.generation = 0
+        self.paused = False
+
+    def retry(self):
+        with self._lock:
+            if self.paused:
+                self._reviewer = None
+                self.paused = False
 
     def review(self, context, request):
+        if not context or not context.get("command"):
+            return False, "missing or sensitive command context"
         with self._lock:
+            if self.paused:
+                return False, "review paused"
             if self._reviewer is None:
                 self._reviewer = Reviewer(self._key or keychain_key())
-        return self._reviewer.review(context, request)
+            reviewer = self._reviewer
+        allowed, reason = reviewer.review(context, request)
+        with self._lock:
+            if self.paused or self._reviewer is not reviewer:
+                return False, "review paused"
+            if allowed or reason in ("denied", "low confidence", "uncertain", "review capacity exceeded",
+                                     "sensitive context", "missing, sensitive or oversized context"):
+                return allowed, reason
+            self.paused = True
+            if self.interactive:
+                self.generation += 1
+            unavailable = (reason.startswith("HTTP ") or reason.startswith("Decisions API "))
+            return False, ("outage: " if unavailable else "invalid reply: ") + outage_message(reason)
 
 
 def adjudicate(reviewer, req, *, interactive):
@@ -220,6 +256,10 @@ def adjudicate(reviewer, req, *, interactive):
     if req.get("reviewer") != "auto":
         return False, "invalid reviewer"
     allowed, reason = reviewer.review(context, request)
+    if interactive and not allowed and reason.startswith("outage: "):
+        return permissions.ask(context, request, project, outage=reason[len("outage: "):])
+    if interactive and not allowed and reason.startswith("invalid reply: "):
+        permissions.dialog("Freehand · 自动审批不可用", "审批结果异常，本次请求已拒绝。已切换为「询问我」，沙箱仍开启。", "知道了")
     # A human can resolve uncertainty, never a hard denial or an invalid response.
     if interactive and not allowed and reason in ("uncertain", "low confidence"):
         return permissions.ask(context, request, project, uncertain=True)
