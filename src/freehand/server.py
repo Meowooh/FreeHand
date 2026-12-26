@@ -850,6 +850,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.own_host():
             self.reply(403, b"Not this server's host.\n", "text/plain; charset=utf-8")
             return
+        if url.path == "/api/desktop-proof":
+            challenge = query.get("challenge", "")
+            if not re.fullmatch("[0-9a-f]{32}", challenge):
+                self.reply(400, b"", "text/plain")
+                return
+            proof = hmac.digest(self.hub.token.encode(), challenge.encode(), "sha256").hex()
+            self.reply(200, proof.encode(), "text/plain")
+            return
         if url.path.startswith("/api/model-icons/") and url.path.endswith(".svg"):
             body = modelicons.svg(url.path[len("/api/model-icons/"):-4])
             if body is None:
@@ -1145,7 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "shutdown"]:             # a background server being replaced by a newer build
             if hub.on_shutdown is None:
                 raise ApiError(404, "Not found.")
-            if hub.busy():
+            if hub.busy() or hub.workbench.terminals_running():
                 raise ApiError(409, "Something is running here.")
             hub.on_shutdown()
             return {"ok": True}

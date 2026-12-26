@@ -8,15 +8,18 @@ kept (and used) while it is working, so an update never cuts a running turn.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import http.client
 import json
 import os
+import re
+import secrets
+import stat
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -48,21 +51,52 @@ def build_id() -> str:
     return h.hexdigest()[:16]
 
 
+def _port(state: dict[str, Any]) -> int:
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9]\d{0,4})/\?token=([A-Za-z0-9_-]{32})", str(state.get("url")))
+    if not match or int(match[1]) > 65535 or match[2] != state.get("token"):
+        raise ValueError("Invalid local service address")
+    return int(match[1])
+
+
 def read_state() -> dict[str, Any] | None:
     try:
-        state = json.loads(state_path().read_text(encoding="utf-8"))
-        return state if isinstance(state, dict) and state.get("url") and state.get("token") else None
-    except (FileNotFoundError, ValueError):
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(state_path(), flags)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+                return None
+            if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+                return None
+            state = json.load(stream)
+        if not isinstance(state, dict):
+            return None
+        _port(state)
+        return state
+    except (OSError, ValueError):
         return None
 
 
 def _call(state: dict[str, Any], path: str, body: dict[str, Any] | None = None, timeout: float = 3.0) -> Any:
-    base = state["url"].split("/?", 1)[0]
-    req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
-                                 method="GET" if body is None else "POST",
-                                 headers={"Authorization": f"Bearer {state['token']}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read() or b"{}")
+    # A dead service's port may have been reassigned. Prove possession of the
+    # secret on the same socket before sending it. No proxy, redirects or retries.
+    conn = http.client.HTTPConnection("127.0.0.1", _port(state), timeout=timeout)
+    try:
+        challenge = secrets.token_hex(16)
+        conn.request("GET", "/api/desktop-proof?challenge=" + challenge)
+        proof = conn.getresponse()
+        expected = hmac.digest(state["token"].encode(), challenge.encode(), "sha256").hex().encode()
+        if proof.status != 200 or not hmac.compare_digest(proof.read(65), expected) or not conn.sock:
+            raise ValueError("Local service identity changed")
+        conn.auto_open = False
+        conn.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body).encode(),
+                     {"Authorization": f"Bearer {state['token']}", "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise urllib.error.HTTPError(path, resp.status, "Local request refused", {}, None)
+        return json.loads(resp.read(65537) or b"{}")
+    finally:
+        conn.close()
 
 
 def ping(state: dict[str, Any]) -> dict[str, Any] | None:
@@ -80,6 +114,13 @@ def ensure(cwd: Path) -> dict[str, Any]:
     build = build_id()
     state = read_state()
     answer = ping(state) if state else None
+    if state and not answer and type(state.get("pid")) is int and state["pid"] > 0:
+        try:
+            os.kill(state["pid"], 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise RuntimeError("已有后台尚未通过身份验证，请等待其退出后重试。")
     if answer is not None:
         if answer.get("build") == build:
             return {"url": state["url"], "version": __version__, "reused": True, "stale": False}
@@ -98,6 +139,8 @@ def ensure(cwd: Path) -> dict[str, Any]:
         end = time.time() + 10
         while time.time() < end and ping(state) is not None:
             time.sleep(0.1)
+        if time.time() >= end:
+            raise RuntimeError("原有后台尚未退出，请稍后重试。")
     auth.home().mkdir(parents=True, exist_ok=True, mode=0o700)
     log_path = auth.home() / "web.guard.log"
     try:
@@ -110,10 +153,10 @@ def ensure(cwd: Path) -> dict[str, Any]:
         args = ["--permission-mode", permissions.default_mode(), "web", "--daemon"]
         command = ([sys.executable, *args] if getattr(sys, "frozen", False)
                    else pylaunch.module_command("freehand", *args))
-        subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.DEVNULL, env=pylaunch.child_env(),
-                         stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
+        child = subprocess.Popen(command, cwd=str(cwd), stdin=subprocess.DEVNULL, env=pylaunch.child_env(),
+                                 stdout=log, stderr=log, start_new_session=True)
     end = time.time() + START_TIMEOUT_S
-    while time.time() < end:
+    while time.time() < end and child.poll() is None:
         state = read_state()
         if state and state.get("build") == build and ping(state) is not None:
             return {"url": state["url"], "version": __version__, "reused": False, "stale": False}

@@ -73,6 +73,23 @@ def client(tmp_path):
     c.close()
 
 
+def test_background_restart_preserves_active_terminals(client, monkeypatch):
+    client.hub.on_shutdown = lambda: pytest.fail("must not interrupt a live terminal")
+    monkeypatch.setattr(client.hub.workbench, "terminals_running", lambda: True)
+    assert client.request("/api/shutdown", {})[0] == 409
+
+
+def test_desktop_proof_is_separate_from_api_authorization(client):
+    import hmac
+    import secrets
+    challenge = secrets.token_hex(16)
+    with urllib.request.urlopen(client.base + "/api/desktop-proof?challenge=" + challenge) as proof:
+        value = proof.read().decode()
+    assert hmac.compare_digest(value, hmac.digest(client.hub.token.encode(), challenge.encode(), "sha256").hex())
+    assert client.request("/api/ping", headers={"Authorization": "Bearer " + value}, token=False)[0] == 403
+    assert client.request("/api/desktop-proof?challenge=bad", token=False)[0] == 400
+
+
 @pytest.fixture()
 def project(tmp_path):
     """A folder of its own to work in, so what a turn changes is only what the test made it change."""
