@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import threading
 import unicodedata
+import weakref
 
 LABELS = {"ask": "询问我", "auto": "替我决定", "full": "完全访问"}
 ROWS = [
@@ -40,6 +41,11 @@ def launch(mode, protect, reviewer=None):
 
 def review_generation():
     return _reviewer.generation if _reviewer is not None else 0
+
+
+def watch_review(callback):
+    if _reviewer is not None:
+        _reviewer.on_pause = weakref.WeakMethod(callback)
 
 
 def default_mode():

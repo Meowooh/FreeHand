@@ -250,6 +250,15 @@ class Hub:
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
+        permissions.watch_review(self.review_paused)
+
+    def review_paused(self) -> None:
+        # Shell commands and other open chats may have no subsequent turn_end.
+        with self.lock:
+            chats = list(self.controllers.values())
+        for chat in chats:
+            if chat.agent.permission_mode == "ask":
+                chat.emit({"type": "permissions", "mode": "ask"})
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
         """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token.

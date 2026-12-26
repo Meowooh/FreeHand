@@ -124,7 +124,7 @@ def failed_request(monkeypatch, reason, *, interactive=True):
     ("HTTP 401", "密钥"),
     ("HTTP 503", "暂时无法使用"),
     ("Decisions API key unavailable", "密钥"),
-    ("Decisions API unavailable or invalid response", "暂时无法使用"),
+    ("Decisions API unavailable", "暂时无法使用"),
 ])
 def test_outage_pauses_review_until_explicit_retry(tmp_path, monkeypatch, reason, note):
     from freehand.runtime.agent import Agent
@@ -152,6 +152,20 @@ def test_outage_in_batch_does_not_prompt(monkeypatch):
     for _ in range(2):
         assert not decisions.adjudicate(review, req, interactive=False)[0]
     assert not prompt.called and transport.call_count == 1
+
+
+def test_outage_updates_composer_before_local_confirmation(tmp_path, monkeypatch):
+    from freehand import server
+    review, req, prompt, _ = failed_request(monkeypatch, "HTTP 429")
+    with permissions.launch("auto", lambda: None, review):
+        hub = server.Hub(tmp_path)
+        chat = hub.create(None)
+        seen = []
+        chat.listeners.append(seen.append)
+        prompt.side_effect = lambda *_: bool(seen and seen[-1]["type"] == "permissions" and seen[-1]["mode"] == "ask")
+        assert decisions.adjudicate(review, req, interactive=True)[0]
+        assert chat.state()["permission_mode"] == "ask"
+        assert prompt.call_count == 1
 
 
 def test_invalid_results_and_hard_denial_stay_denied(monkeypatch):

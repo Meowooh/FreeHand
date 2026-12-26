@@ -193,8 +193,10 @@ class Reviewer:
                 self.calls += 1
             response, error = self.transport(self.key, payload)
             return (False, error) if error else parse(response)
+        except (ValueError, UnicodeError):
+            return False, "invalid response"
         except Exception:
-            return False, "Decisions API unavailable or invalid response"
+            return False, "Decisions API unavailable"
         finally:
             self.slots.release()
 
@@ -219,6 +221,7 @@ class OnDemandReviewer:
         self.interactive = interactive
         self.generation = 0
         self.paused = False
+        self.on_pause = None
 
     def retry(self):
         with self._lock:
@@ -245,8 +248,11 @@ class OnDemandReviewer:
             self.paused = True
             if self.interactive:
                 self.generation += 1
-            unavailable = (reason.startswith("HTTP ") or reason.startswith("Decisions API "))
-            return False, ("outage: " if unavailable else "invalid reply: ") + outage_message(reason)
+        callback = self.on_pause and self.on_pause()
+        if callback:
+            callback()
+        unavailable = reason.startswith(("HTTP ", "Decisions API "))
+        return False, ("outage: " if unavailable else "invalid reply: ") + outage_message(reason)
 
 
 def adjudicate(reviewer, req, *, interactive):
