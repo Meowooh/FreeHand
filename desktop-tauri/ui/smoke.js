@@ -6,6 +6,33 @@
     await window.__TAURI_INTERNALS__.invoke("desktop", { op:"lastFolder", data:null, lease:"" });
     return;
   } catch { checks.ipc = true; }
+  // The turn footer disappears or moves above the reply when work folds.
+  // Wait out WebKit's actual pacing and animations before checking either case.
+  const frameDone = () => new Promise(resolve => requestAnimationFrame(resolve));
+  for (const reading of [false, true]) {
+    drawHistory([{type:"user", n:0, text:"Earlier"}, {type:"assistant", text:"Previous.\n\n".repeat(40)},
+      {type:"turn_end", status:"done"}]);
+    show({type:"user", n:1, text:"Latest"});
+    show({type:"model_call"});
+    if (reading) {
+      show({type:"tool_start", name:"bash", args:{command:"echo ready"}});
+      show({type:"tool_end", ok:true, output:"ready"});
+      show({type:"model_call"});
+    }
+    show({type:"text", delta:"正文\n\n".repeat(24)});
+    show({type:"block_end"});
+    const reply = view.text.node;
+    while (view.paced.size) await frameDone();
+    if (reading) log.scrollTop -= 150;
+    await frameDone();
+    await frameDone();
+    const before = reply.getBoundingClientRect().top;
+    show({type:"turn_end", status:"replied"});
+    await Promise.allSettled(reply.getAnimations().map(animation => animation.finished));
+    await frameDone();
+    if (reading) checks.reading = !view.stuck && Math.abs(reply.getBoundingClientRect().top - before) < 2;
+    else checks.following = view.stuck && fromBottom() < 2;
+  }
   await api("/api/trust", { cwd:folder, trusted:true });
   const { id } = await api("/api/sessions", { cwd:folder });
   await openSession(id);

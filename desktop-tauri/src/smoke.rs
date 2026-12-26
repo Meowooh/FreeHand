@@ -169,6 +169,14 @@ fn initial(page: &WebviewWindow) -> Result<()> {
             "native folder and unauthorized IPC rejection",
             "window.__checks?.ipc",
         ),
+        (
+            "follow the latest reply to its end",
+            "window.__checks?.following",
+        ),
+        (
+            "keep the reader in place when work folds",
+            "window.__checks?.reading",
+        ),
         ("session and authenticated SSE", "window.__checks?.sse"),
         ("session permission switch", "window.__checks?.permissions"),
         (
