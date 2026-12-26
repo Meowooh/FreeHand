@@ -17,7 +17,7 @@ python desktop-tauri/scripts/bundle.py --test
   mkdir -p "$HOME" "$TMPDIR"
   unset OPENAI_API_KEY ANTHROPIC_API_KEY FREEHAND_DECISIONS_API_KEY GITHUB_TOKEN GH_TOKEN
   python -m pytest -q --tb=short tests/test_permissions.py tests/test_impact.py tests/test_daemon.py \
-    tests/test_release_workflows.py
+    tests/test_release_workflows.py desktop-tauri/tests/test_decision_key.py
   PYTHONPATH="$PWD/desktop-tauri/tests" python -m pytest -p tauri_guard -q --tb=short \
     desktop-tauri/tests/test_workspace.py tests/test_server.py tests/test_no_project.py \
     tests/test_workbench.py tests/test_web_server_extras.py tests/test_user_input.py

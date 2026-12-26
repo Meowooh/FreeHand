@@ -47,6 +47,18 @@ def read_key() -> str:
     return keychain_key()
 
 
+def keychain_configured() -> bool:
+    """Check only the item metadata. A locked or unavailable keychain is not an empty one."""
+    result = subprocess.run(["/usr/bin/security", "find-generic-password", *KEYCHAIN],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=5)
+    if result.returncode == 44:  # errSecItemNotFound (-25300) as a process exit code
+        return False
+    if result.returncode:
+        raise RuntimeError("无法检查钥匙串。")
+    return True
+
+
 def keychain_key() -> str:
     try:
         result = subprocess.run(["/usr/bin/security", "find-generic-password", *KEYCHAIN, "-w"],
@@ -69,12 +81,13 @@ def configure_key() -> None:
     save_key(key)
 
 
-def save_key(key: str) -> None:
+def save_key(key: str, *, replace: bool = True) -> None:
     # security -i reads a line from a private pipe. Accept only a single safe token.
     if not re.fullmatch(r"sk-[A-Za-z0-9_-]{20,509}", key):
         raise ValueError("请输入完整的 sk- 密钥，不要带引号、Bearer 或省略号。未保存。")
     service, account = KEYCHAIN[1], KEYCHAIN[3]
-    line = f'add-generic-password -U -s "{service}" -a "{account}" -w {key}\n'
+    update = "-U " if replace else ""
+    line = f'add-generic-password {update}-s "{service}" -a "{account}" -w {key}\n'
     try:
         result = subprocess.run(["/usr/bin/security", "-i"], input=line.encode("ascii"),
                                 capture_output=True, timeout=20)
@@ -235,8 +248,11 @@ class OnDemandReviewer:
         with self._lock:
             if self.paused:
                 return False, "review paused"
-            if self._reviewer is None:
-                self._reviewer = Reviewer(self._key or keychain_key())
+            # Desktop and CLI can rotate the key while the daemon is serving other chats.
+            # Resolve it only on an actual review. A paused chat still requires explicit retry.
+            key = self._key or keychain_key()
+            if self._reviewer is None or self._reviewer.key != key:
+                self._reviewer = Reviewer(key)
             reviewer = self._reviewer
         allowed, reason = reviewer.review(context, request)
         with self._lock:

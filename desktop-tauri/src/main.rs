@@ -1,6 +1,7 @@
 //! Freehand's macOS shell. Python remains the sole owner of agent sessions,
 //! authentication, permission changes and command execution.
 mod bridge;
+mod decision_key;
 mod files;
 mod menu;
 mod service;

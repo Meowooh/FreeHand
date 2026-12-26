@@ -155,6 +155,33 @@ fn initial(page: &WebviewWindow) -> Result<()> {
         "menu opens settings",
         "document.querySelector('dialog.settings[open] .settings-close')",
     )?;
+    page.eval("document.querySelector('dialog.settings nav button[data-tab=defaults]').click()")
+        .map_err(|_| "open General")?;
+    wait(
+        page,
+        "Decision API missing status and native add action",
+        "document.querySelector('[data-decision-key=missing] button')?.textContent.includes('添加密钥') && \
+         !document.querySelector('[data-decision-key] input')",
+    )?;
+    page.eval("document.querySelector('[data-decision-key] button').click()")
+        .map_err(|_| "add decision key")?;
+    wait(
+        page,
+        "Decision API configured with a private native field",
+        "document.querySelector('[data-decision-key=configured] button')?.textContent.includes('更换密钥') && \
+         document.querySelector('[data-decision-key] .has')?.textContent === '已配置'",
+    )?;
+    page.eval(
+        "document.querySelector('[data-decision-key] .what span').textContent=''; \
+               document.querySelector('[data-decision-key] button').click()",
+    )
+    .map_err(|_| "replace decision key")?;
+    wait(
+        page,
+        "Decision API replacement without exposing the input",
+        "document.querySelector('[data-decision-key=configured] .what span')?.textContent.includes('密钥已保存') && \
+         !document.body.textContent.includes('local test fixture')",
+    )?;
     page.eval("document.querySelector('.settings-close').click()")
         .map_err(|_| "dismiss settings")?;
     wait(

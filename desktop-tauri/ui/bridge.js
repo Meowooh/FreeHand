@@ -70,6 +70,63 @@ function install(config) {
   };
   Object.defineProperty(window, "freehandDesktop", { value: Object.freeze(desktop) });
 
+  // This fork-only settings row is outside the upstream preload contract. Even
+  // the save action accepts no key from JavaScript and returns only a boolean.
+  function decisionKey(pane, el, card) {
+    const status = el("span", "value", "检查中…");
+    status.setAttribute("role", "status");
+    status.title = "仅检查本机钥匙串，不验证 API 权限或额度。";
+    const button = el("button", "btn", "添加密钥…");
+    button.type = "button";
+    const detail = "仅供「替我决定」使用，密钥保存在本机钥匙串。";
+    const row = card("Decision API Key", detail, status, button);
+    const note = row.querySelector(".what span");
+    pane.append(el("h3", "", "命令审批"), row);
+    function display(configured, message = detail) {
+      row.dataset.decisionKey = configured ? "configured" : "missing";
+      status.className = configured ? "has" : "value";
+      status.textContent = configured ? "已配置" : "未配置";
+      button.textContent = configured ? "更换密钥…" : "添加密钥…";
+      button.setAttribute("aria-label", configured ? "更换 Decision API Key" : "添加 Decision API Key");
+      note.textContent = message;
+      button.disabled = false;
+    }
+    async function check(message) {
+      button.disabled = true;
+      try {
+        const configured = await call("decisionKeyStatus");
+        if (typeof configured !== "boolean") throw Error();
+        display(configured, message);
+      } catch {
+        row.dataset.decisionKey = "unavailable";
+        status.className = "value";
+        status.textContent = "无法读取";
+        note.textContent = "请检查 Mac 钥匙串是否已解锁。";
+        button.textContent = "重新检查";
+        button.setAttribute("aria-label", "重新检查 Decision API Key");
+        button.disabled = false;
+      }
+    }
+    button.addEventListener("click", async () => {
+      if (button.disabled || !row.isConnected) return;
+      if (row.dataset.decisionKey === "unavailable") return check();
+      button.disabled = true;
+      try {
+        const saved = await call("decisionKeyEdit");
+        if (saved === true) {
+          display(true, "密钥已保存。若自动审批已暂停，请在会话中重新选择「替我决定」。");
+        } else {
+          await check();
+        }
+      } catch (error) {
+        // The native command returns local, fixed messages only.
+        await check(typeof error === "string" ? error : "未能保存密钥，请重试。");
+      }
+    });
+    check();
+  }
+  Object.defineProperty(window, "freehandDecisionKey", { value: decisionKey });
+
   // Keep Freehand's attachment classifier, limits and draft ownership. The
   // renderer can never request a native read by passing an arbitrary path.
   async function receive(entries, pathsOnly = false) {

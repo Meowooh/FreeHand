@@ -1,7 +1,8 @@
 # Freehand 桌面端（Apple Silicon）
 
 Rust 和 Tauri 2 管理窗口，WKWebView 加载内置 CLI 通过 `web --background` 提供的工作台。
-账户、会话、模型和工具执行仍归 Python 后端管理。权限入口在输入框下方，详见 [命令权限](../PERMISSIONS.md)。
+账户、会话、模型和工具执行仍归 Python 后端管理。权限入口在输入框下方。
+在「设置 → 通用 → 命令审批」添加或更换 Decision API Key，详见 [命令权限](../PERMISSIONS.md)。
 
 ## 本地构建
 
@@ -40,6 +41,7 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 |---|---|
 | `src/main.rs`、`service.rs` | 单实例、窗口恢复、启动与重连、校验后台身份 |
 | `src/bridge.rs`、`ui/bridge.js` | 给经过验证的工作台注入 `window.freehandDesktop` 并处理调用 |
+| `src/decision_key.rs`、`scripts/entry.py` | 原生密码框和内置 CLI 的私有管道，复用已有钥匙串条目与读写校验 |
 | `src/files.rs`、`menu.rs`、`windows.rs` | 原生文件选择、拖放、保存、菜单、启动页、通知卡和 Dock |
 | `src/storage.rs` | 保存窗口状态、最近项目和未确认的草稿，向工作台重新提交丢失的写入 |
 | `build.rs` | 从上游 `desktop/` 复制图标、通知卡和提示音，适配本地资源路径 |
@@ -52,6 +54,8 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 文件读取只接受来自选择器或拖放事件的临时标识。桌面直接调用应用内 CLI，不会回退到 PATH 上的其他版本。
 
 窗口状态和待恢复草稿位于 `~/.freehand/desktop-tauri/`，未确认的草稿可能包含附件，请按私有数据保护。
+审批密钥设置仅在 Tauri 的通用页面出现。打开页面只查询条目元数据，密钥不经过网页或 HTTP 服务。
+WebKit 集成测试用模拟存储代替登录钥匙串。正式包在下次审批时读取当前密钥，保留原有的手动重试策略。
 退出时保留仍在执行的后台任务。重新打开只接入同一构建中符合隔离要求的后台。
 重启被拒绝时先保存工作并结束已有任务和终端。启动失败可检查上述 Node 路径和 `~/.freehand/web.guard.log`，
 分享日志前请去掉个人信息。更换安装目录或版本前先结束后台任务。

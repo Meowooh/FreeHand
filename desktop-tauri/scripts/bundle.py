@@ -76,7 +76,8 @@ def assemble(directory, cli, executable, smoke):
 def verify_release(app, directory):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     binary = (app / "Contents/MacOS/Freehand").read_bytes()
-    if str(Path.home()).encode() + b"/" in binary or b"FREEHAND_TEST_PROJECT" in binary:
+    if (str(Path.home()).encode() + b"/" in binary or b"FREEHAND_TEST_PROJECT" in binary
+            or b"local test fixture" in binary):
         raise RuntimeError("Desktop executable contains a development path or test harness")
     for item in app.rglob("*"):
         if item.is_symlink() and not item.resolve(strict=True).is_relative_to(app):

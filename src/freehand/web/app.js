@@ -6438,6 +6438,7 @@ async function openSettings(tab = null, adding = null) {
       },
       defaults() {
         const v = data.values;
+        window.freehandDecisionKey?.(pane, el, card);
         pane.append(el("h3", "", "Conversation"));
         const communicationSetting = (key, words) => {
           const cls = key === "progress_updates" ? "progress" : "suggestion";

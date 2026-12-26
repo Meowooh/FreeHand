@@ -83,11 +83,68 @@ test("Tauri matches the upstream preload property and method surface", async () 
 test("unverified origins, frames, non-root paths and mismatched service proofs receive nothing", () => {
   for (const options of [{url:"https://example.invalid"},{frame:true},{badProof:true},
     {url:origin+"/preview"},{url:origin+"/?other"},{url:"http://127.0.0.1:13578"}]) {
-    const { bridge, calls, sessionStorage } = start(options);
+    const { bridge, calls, sessionStorage, window } = start(options);
     assert.equal(bridge,undefined);
+    assert.equal(window.freehandDecisionKey, undefined);
     assert.equal(sessionStorage.size,0);
     assert.deepEqual(calls,[]);
   }
+});
+
+function keySettings(responses) {
+  const { window } = start();
+  const requests = [];
+  window.__TAURI_INTERNALS__.invoke = async (command, {op, data}) => {
+    assert.equal(command, "desktop");
+    requests.push([op, data]);
+    const response = responses.shift();
+    if (response instanceof Error) throw response;
+    return response;
+  };
+  const el = (tag, cls, text) => ({
+    tag, textContent: text, dataset: {}, setAttribute() {},
+    addEventListener(name, handler) { this[name] = handler; }
+  });
+  const note = {};
+  let row;
+  window.freehandDecisionKey({ append() {} }, el, (title, detail, status, button) => {
+    note.textContent = detail;
+    row = { title, status, button, dataset: {}, isConnected: true, querySelector: () => note };
+    return row;
+  });
+  return {row, note, requests};
+}
+
+test("native add and replace never send the key through IPC, including on cancellation", async () => {
+  const {row, requests} = keySettings([false, true, false, true, true]);
+  assert.equal(row.button.disabled, true);
+  await new Promise(setImmediate);
+  assert.equal(row.status.textContent, "未配置");
+  assert.equal(row.button.textContent, "添加密钥…");
+  await Promise.all([row.button.click(), row.button.click()]);
+  assert.equal(row.status.textContent, "已配置");
+  assert.equal(row.button.textContent, "更换密钥…");
+  await row.button.click();
+  assert.equal(row.status.textContent, "已配置");
+  await row.button.click();
+  assert.deepEqual(requests, ["decisionKeyStatus", "decisionKeyEdit", "decisionKeyEdit",
+    "decisionKeyStatus", "decisionKeyEdit"].map(op => [op, null]));
+});
+
+test("status errors offer retry and a failed edit keeps the existing configuration", async () => {
+  const {row, note, requests} = keySettings([new Error("locked"), true, new Error("write failed"), true]);
+  await new Promise(setImmediate);
+  assert.equal(row.status.textContent, "无法读取");
+  assert.equal(row.button.textContent, "重新检查");
+  await row.button.click();
+  assert.equal(row.button.textContent, "更换密钥…");
+  await row.button.click();
+  assert.equal(row.status.textContent, "已配置");
+  assert.match(note.textContent, /未能保存/);
+  row.isConnected = false;
+  await row.button.click();
+  assert.deepEqual(requests.map(([op]) => op),
+    ["decisionKeyStatus", "decisionKeyStatus", "decisionKeyEdit", "decisionKeyStatus"]);
 });
 
 test("the recovery queue keeps newer writes before stale acknowledgments", async () => {

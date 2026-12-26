@@ -125,6 +125,15 @@ fn handle(window: &WebviewWindow, lease: &str, op: &str, data: &Value) -> Result
             state.connecting.store(false, Ordering::Release);
             windows::failure(app, "本地工作台初始化失败，请检查沙箱和本地服务。");
         }
+        "decisionKeyStatus" if data.is_null() => {
+            return Ok(json!(crate::decision_key::configured(&state.cli)?));
+        }
+        "decisionKeyEdit" if data.is_null() => {
+            let saved = crate::decision_key::edit(window, &state.cli, || {
+                with_session(window, lease, |_| Ok(()))
+            })?;
+            return Ok(json!(saved));
+        }
         "pickFolder" => return Ok(json!(pick_folder(app)?)),
         "lastFolder" => return Ok(json!(state.store.lock().unwrap().preferences().folder())),
         "rememberFolder" => {
