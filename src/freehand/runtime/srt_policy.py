@@ -94,7 +94,7 @@ def session(project, install, srt, reviewer, *, hosts=(), review_roots=(), inter
     with tempfile.TemporaryDirectory(prefix="fhs-", dir="/private/tmp") as temp:
         private = Path(temp)
         with decisions.broker(private, reviewer, interactive=interactive) as ipc:
-            _active = root, install, runner, private, ipc, roots, allowed
+            _active = root, install, runner, private, ipc, reviewer, roots, allowed
             try:
                 yield
             finally:
@@ -145,7 +145,8 @@ def access_note():
     return "\n" + root_note + " Pre-authorized HTTPS hosts: " + json.dumps(hosts) + ".\n"
 
 
-def command(cwd, script, output=None, *, task="", args=None, bound=None, terminal=False, reviewer=None, selection=None):
+def command(cwd, script, output=None, *, task="", args=None, bound=None, terminal=False, reviewer=None, selection=None,
+            manual=False):
     if _active is None:
         raise RuntimeError("未启动沙箱")
     if selection is not None:
@@ -154,7 +155,7 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
         reviewer = "auto"
     if reviewer not in ("ask", "auto"):
         raise ValueError("无效的审批设置")
-    fixed, install, runner, private, ipc, roots, hosts = _active
+    fixed, install, runner, private, ipc, service, roots, hosts = _active
     if not cwd:
         raise ValueError("缺少项目路径")
     root = validate_project(Path(cwd), install, web_workspace=fixed is None)
@@ -169,7 +170,22 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     if "\0" in script:
         raise ValueError("NUL in command")
     extra = extra_access(args or {}, root, roots)
-    impact.confirm(root, script, interactive=ipc["interactive"], selection=selection)
+    context = decisions.evidence(root, script, task)
+    if context:
+        context.update(revision=selection.revision if selection else 0, manual=manual)
+    binding = {"reviewer": reviewer, "project": str(root), "selection": selection.id if selection else None}
+    reason = impact.classify(script)
+    if reason:
+        if not context and not ipc["interactive"]:
+            raise ValueError(f"缺少可审核的任务信息且未获本机确认，已拒绝{reason}")
+        # This existing in-project approval point uses the same reviewer as an SRT request.
+        if reviewer == "ask" and (selection is None or selection.panel is None):
+            impact.confirm(root, script, interactive=ipc["interactive"], selection=selection)
+        else:
+            req = {**binding, "context": context, "request": {"kind": "command", "reason": reason}}
+            approved, why = decisions.adjudicate(service, req, interactive=ipc["interactive"])
+            if not approved:
+                raise ValueError(f"已拒绝{reason} ({why})")
     # Separate scratch trees for different projects in the desktop service.
     scratch = private / hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
     scratch.mkdir(mode=0o700, exist_ok=True)
@@ -209,7 +225,5 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     # Only the trusted JS wrapper reads this file, then unlinks it before launching Bash.
     with tempfile.NamedTemporaryFile(mode="w", prefix="job-", dir=private, delete=False) as f:
         json.dump({"config": config, "command": inner, "extra": extra,
-                   "broker": {**ipc, "reviewer": reviewer, "project": str(root),
-                              "selection": selection.id if selection is not None else None},
-                   "context": decisions.evidence(root, script, task), "terminal": terminal}, f)
+                   "broker": {**ipc, **binding}, "context": context, "terminal": terminal}, f)
     return [str(_NODE), str(runner), f.name], env

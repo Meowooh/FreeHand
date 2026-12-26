@@ -397,7 +397,7 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
         if selection.mode == "full":
             argv, env = permissions.original_bash(command)
         else:
-            argv, env = srt_policy.command(cwd, command, selection=selection,
+            argv, env = srt_policy.command(cwd, command, selection=selection, manual=True,
                                            task="Manual shell command requested directly by the user: " + command)
         proc = selection.start(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, env=env)

@@ -90,9 +90,9 @@ fn prompt(replace: bool) -> Result<Option<Secret>> {
     let mtm = MainThreadMarker::new().ok_or(DIALOG)?;
     let alert = NSAlert::new(mtm);
     alert.setMessageText(if replace {
-        ns_string!("更换 Decision API Key")
+        ns_string!("更换 OpenAI API Key")
     } else {
-        ns_string!("添加 Decision API Key")
+        ns_string!("添加 OpenAI API Key")
     });
     alert.setInformativeText(ns_string!(
         "请输入 OpenAI API Key。密钥保存在 Mac 钥匙串中，仅用于「替我决定」。"

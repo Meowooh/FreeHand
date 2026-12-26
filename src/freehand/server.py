@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, snapshots, ui,
+from freehand import (__version__, approvals, attachments, connections, export, mcp, modelicons, session, snapshots, ui,
                       usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
@@ -1036,6 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"commands": hub.commands(hub.location(query), hub.controller(sid) if sid else None)})
         elif parts == ["api", "settings"]:
             self.json(hub.settings(hub.location(query)))
+        elif parts == ["api", "approvals"]:
+            self.json(approvals.settings())
         elif parts == ["api", "search"]:
             q = str(query.get("q") or "")[:200]
             self.json({"hits": hub.search(q), "projects": hub.found_projects(q, hub.location(query))})
@@ -1251,6 +1253,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def post(self, parts: list[str], data: dict[str, Any]) -> dict[str, Any]:
         hub = self.hub
+        if parts == ["api", "approvals", "revoke"]:
+            approvals.revoke(data.get("id"))
+            return approvals.settings()
         if parts == ["api", "model-icons"]:          # the brand icons of model names, asked for in one batch
             asked = data.get("models") if isinstance(data.get("models"), list) else []
             names = [str(n)[:200] for n in asked[:1000] if n]
@@ -1348,6 +1353,12 @@ class Handler(BaseHTTPRequestHandler):
             return hub.settings(hub.location(data))
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             c, action = hub.controller(parts[2]), parts[3]
+            if action == "approval":
+                panel = c.agent.command_permissions.panel
+                if panel is None:
+                    raise ApiError(409, "当前会话没有待处理的审批。")
+                panel.answer(data.get("id"), data.get("choice"))
+                return {"ok": True}
             if action == "file-action":
                 path = linked_file(c, data.get("path", ""))
                 action = str(data.get("action", ""))

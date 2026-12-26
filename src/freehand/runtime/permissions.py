@@ -1,4 +1,4 @@
-"""In-memory chat permissions and local, one-time macOS approvals."""
+"""Chat permissions. Desktop requests use the chat's approval panel, CLI uses macOS."""
 from __future__ import annotations
 
 import json
@@ -20,7 +20,7 @@ else:
 LABELS = {"ask": "询问我", "auto": "替我决定", "full": "完全访问"}
 ROWS = [
     ("询问我", "项目沙箱，额外权限由你批准"),
-    ("替我决定", "项目沙箱，额外权限由 Decision API 审批"),
+    ("替我决定", "项目沙箱，额外权限由 Guardian 审批"),
     ("完全访问", "关闭命令沙箱和审批"),
 ]
 _dialog_lock = threading.Lock()
@@ -71,12 +71,15 @@ class Selection:
 
     _active = weakref.WeakValueDictionary()
 
-    def __init__(self, mode, previous=None):
+    def __init__(self, mode, previous=None, *, session_dir=None):
         self._mode = mode
         self._generation = review_generation()
         self.lock = threading.Lock()
         self.changed = False
         self.dialog = None
+        self.session_dir = previous.session_dir if previous is not None else session_dir
+        self.panel = previous.panel if previous is not None else None
+        self.revision = 0
         self._full = previous._full if previous is not None else weakref.WeakSet()
         self.id = secrets.token_hex(16)
         self._active[self.id] = self
@@ -101,12 +104,18 @@ class Selection:
         with self.lock:
             replacement = Selection(mode, self)
             self.changed = True
-            if self.dialog is not None:
-                try:
-                    self.dialog.kill()
-                except OSError:
-                    pass
+            self.cancel_approval()
             return replacement
+
+    def cancel_approval(self):
+        self.revision += 1
+        if self.panel is not None:
+            self.panel.cancel()
+        if self.dialog is not None:
+            try:
+                self.dialog.kill()
+            except OSError:
+                pass
 
     def start(self, *args, **kwargs):
         # Serialize the spawn only. A running command retains its original OS sandbox.
@@ -187,12 +196,17 @@ def original_bash(command, env=None):
     return osutil.bash_argv(shell or "bash", command, env), env
 
 
-def ask(context, request, project, *, uncertain=False, outage="", selection=None):
+def ask(context, request, project, *, uncertain=False, outage="", selection=None, connected=None):
     if not context or not context.get("command") or not project:
         return False, "missing or sensitive command context"
     kind = request["kind"]
+    if selection is not None and selection.panel is not None:
+        return selection.panel.ask(selection, context, request, project, outage=outage,
+                                   uncertain=uncertain, connected=connected)
     if kind == "network":
         target = f"访问 {request['host']}:{request['port']}"
+    elif kind == "command":
+        target = "执行可能" + request["reason"] + "的操作"
     elif kind in ("file_read", "file_write"):
         target = ("读取 " if kind == "file_read" else "读写 ") + display_text(request["path"])
     else:

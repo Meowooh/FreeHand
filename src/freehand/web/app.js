@@ -1855,6 +1855,12 @@ function showEvent(ev) {
       endGroup();
       add(el("div", "note", "Shared with the model: " + (ev.text.split("\n")[1] || ev.text.split("\n")[0])));
       break;
+    case "approval":
+      if (!view.replaying && view.state) setState({ ...view.state, approval: ev.approval });
+      break;
+    case "approval_notice":
+      if (!view.replaying) toast(ev.message);
+      break;
     case "permissions":
       if (!view.replaying && view.state) setState({ ...view.state, permission_mode: ev.mode });
       break;
@@ -2956,6 +2962,7 @@ function setState(state) {
   if (syncModels() && state) prefetchModels();
   syncWaiting(state);
   syncQuestions(state);
+  window.freehandApprovals.render(state?.approval);
   queueMicrotask(() => dispatchEvent(new Event("freehand-state")));   // workspace tools follow the current session
   const busy = atWork(state);
   if (!$("title").isContentEditable) {                // being renamed: what the person types stays
@@ -3143,7 +3150,7 @@ async function drawService(name, fresh = false) {
 
 const commandModes = [
   { value: "ask", label: "询问我", detail: "项目沙箱，额外权限由你批准" },
-  { value: "auto", label: "替我决定", detail: "项目沙箱，额外权限由 Decision API 审批" },
+  { value: "auto", label: "替我决定", detail: "项目沙箱，额外权限由 Guardian 审批" },
   { value: "full", label: "完全访问", detail: "关闭命令沙箱和审批" }
 ];
 const currentPermissions = () => (view.state || view.overview)?.permission_mode;
@@ -6443,7 +6450,7 @@ async function openSettings(tab = null, adding = null) {
       },
       defaults() {
         const v = data.values;
-        window.freehandDecisionKey?.(pane, el, card);
+        void window.freehandApprovals.settings(pane);
         pane.append(el("h3", "", "Conversation"));
         const communicationSetting = (key, words) => {
           const cls = key === "progress_updates" ? "progress" : "suggestion";

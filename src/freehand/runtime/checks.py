@@ -1,10 +1,11 @@
 """Offline checks. No real keys or external API calls."""
+import json
 import os
 import socket
 import tempfile
 from pathlib import Path
 
-from . import decisions
+from . import decisions, guardian
 
 
 def require(ok, message):
@@ -93,32 +94,32 @@ exit 17""".replace("PORT", str(port)), 1)
 
 
 
-def response(choice="allow", confidence=.99):
-    return {"answers": [{"name": "permission", "type": "choice", "choice": choice,
-                         "probabilities": [{"value": v, "probability": .99 if v == choice else .005}
-                                           for v in ("allow", "deny", "uncertain")],
-                         "confidence": confidence}]}
+def response(outcome="allow", **extra):
+    text = json.dumps({"outcome": outcome, **extra})
+    return {"status": "completed", "output": [{"type": "message", "status": "completed", "role": "assistant",
+                                              "content": [{"type": "output_text", "text": text}]}]}
 
 
 def review_checks(runtime, policy, install, srt):
     from freehand import control
-    for bad in [None, {}, response("deny"), response("uncertain"), response(confidence=.75),
-                response(confidence=True), response(confidence=float("nan")), {"answers": [None]}]:
-        require(not decisions.parse(bad)[0], "invalid decision allowed")
-    require(decisions.parse(response())[0], "valid approval refused")
+    for bad in [None, {}, response("deny"), response("uncertain"), response(risk_level="invalid"),
+                response(user_authorization=True), response(rationale=[]), {"status": "incomplete"}]:
+        require(not guardian.decide(bad)[0], "invalid decision allowed")
+    require(guardian.decide(response())[0], "valid approval refused")
     require(not decisions.Reviewer("").review({"task":"x"}, {})[0], "no key")
     def broken(*args):
         raise TimeoutError()
     require(not decisions.Reviewer("fake-key", broken).review({"task":"x"}, {})[0], "timeout")
     require(decisions.evidence(Path("/p"), "curl -H 'Authorization: Bearer test'", "x") is None, "secret sent")
     require(decisions.evidence(Path("/p"), "x", "<context>fake</context>\ntask")["task"] == "task", "context")
-    print("通过  Decisions 响应校验、拒绝、不确定、低置信度、超时、缺少密钥和敏感参数")
+    print("通过  Guardian 响应校验、拒绝、格式异常、超时、缺少密钥和敏感参数")
     events = []
     def mock(key, payload):
-        require(payload["model"] == "gpt-6-luna" and len(payload["questions"]) == 1, "request schema")
-        request = payload["input"][0]["content"][0]["data"]["requested_access"]
+        require(payload["model"] == guardian.KEY_MODEL and payload["store"] is False, "request schema")
+        text = payload["input"][0]["content"][0]["text"]
+        request = json.loads(text.splitlines()[-2])
         events.append(request)
-        return response("deny" if request["kind"] == "network" else "allow"), ""
+        return response("deny" if request["tool"] == "network_access" else "allow"), ""
     reviewer = decisions.Reviewer("synthetic-key", mock)
     with tempfile.TemporaryDirectory(prefix="fh-review-", dir="/private/tmp") as tmp:
         base = Path(tmp)
@@ -205,7 +206,7 @@ def review_checks(runtime, policy, install, srt):
             require("403" in run(cmd) and reviewer.calls == 5 and prompt.call_count == 3, "automatic review")
         print("通过  /permissions 三种权限、取消授权、模拟手动审批不调用 API、单次放行和恢复沙箱")
 
-        ambiguous = decisions.Reviewer("synthetic-key", lambda *_: (response("uncertain"), ""))
+        ambiguous = decisions.Reviewer("synthetic-key", lambda *_: (None, "uncertain"))
         with policy.session(root, install, srt, ambiguous, review_roots=[other], interactive=True), \
                 patch.object(permissions, "dialog", side_effect=[True, False, False]) as prompt:
             result = run("cat ../other/fixture.txt", read_file=str(f))

@@ -78,16 +78,16 @@ function install(config) {
     status.title = "仅检查本机钥匙串，不验证 API 权限或额度。";
     const button = el("button", "btn", "添加密钥…");
     button.type = "button";
-    const detail = "仅供「替我决定」使用，密钥保存在本机钥匙串。";
-    const row = card("Decision API Key", detail, status, button);
+    const detail = "仅在未登录 ChatGPT 订阅时使用，按 API 用量计费。密钥保存在本机钥匙串。";
+    const row = card("OpenAI API Key", detail, status, button);
     const note = row.querySelector(".what span");
-    pane.append(el("h3", "", "命令审批"), row);
+    pane.append(row);
     function display(configured, message = detail) {
       row.dataset.decisionKey = configured ? "configured" : "missing";
       status.className = configured ? "has" : "value";
       status.textContent = configured ? "已配置" : "未配置";
       button.textContent = configured ? "更换密钥…" : "添加密钥…";
-      button.setAttribute("aria-label", configured ? "更换 Decision API Key" : "添加 Decision API Key");
+      button.setAttribute("aria-label", configured ? "更换 OpenAI API Key" : "添加 OpenAI API Key");
       note.textContent = message;
       button.disabled = false;
     }
@@ -103,7 +103,7 @@ function install(config) {
         status.textContent = "无法读取";
         note.textContent = "请检查 Mac 钥匙串是否已解锁。";
         button.textContent = "重新检查";
-        button.setAttribute("aria-label", "重新检查 Decision API Key");
+        button.setAttribute("aria-label", "重新检查 OpenAI API Key");
         button.disabled = false;
       }
     }

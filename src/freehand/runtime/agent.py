@@ -750,7 +750,7 @@ class Agent:
         self.h = root
         self.guard_task = ""
         self.guard_root = None
-        self.command_permissions = permissions.Selection(permissions.default_mode())
+        self.command_permissions = permissions.Selection(permissions.default_mode(), session_dir=root)
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
         self.out_dir = self.log_dir / "outputs"
@@ -868,6 +868,7 @@ class Agent:
 
     def cancel(self) -> None:
         """Stop the running turn: cut the model response, kill the running command; submit() raises Cancelled."""
+        self.command_permissions.cancel_approval()
         with self._cancel_lock:
             self._cancel.set()
             proc, resp, abort = self._proc, self._resp, self._abort
@@ -901,6 +902,7 @@ class Agent:
 
     def queue_message(self, text: str, images: list[dict[str, Any]] | None = None) -> None:
         """Keep a whole message for the next call. Only text-only messages use the live steering transport."""
+        self.command_permissions.cancel_approval()
         with self._inbox_lock:
             self._inbox.append((text, list(images or [])))
             # Do not let a later text steer overtake an image waiting for the next call.

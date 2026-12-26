@@ -20,7 +20,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from freehand import attachments, export, hooks, inputs, questions, session, ui
+from freehand import approvals, attachments, export, hooks, inputs, questions, session, ui
 from freehand.runtime import imagefiles, osutil
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
 from freehand.snapshots import SnapshotError, Snapshots
@@ -148,7 +148,8 @@ class HistoryIndex:
         if complete:
             self.stamp = stamp
 
-    def page(self, d: Path, before: str = "", *, sent_only: bool = False) -> dict[str, Any] | None:
+    def page(self, d: Path, before: str = "", *, sent_only: bool = False,
+             for_review: bool = False) -> dict[str, Any] | None:
         try:
             stream = (d / "log" / "journal.jsonl").open("rb")
         except FileNotFoundError:
@@ -182,6 +183,11 @@ class HistoryIndex:
                     except ValueError:
                         continue
         older = f"{first}:{start.offset}" if first else None
+        if for_review:
+            inputs = (ev for ev in records if ev.get("kind") in ("user", "assistant", "rewind"))
+            messages = [(e["kind"], e["text"]) for e in export.timeline(d, inputs, first)
+                        if e["kind"] in ("user", "assistant") and not e.get("partial")]
+            return {"messages": messages, "older": older}
         if sent_only:
             # The composer needs full messages, including queued ones, but not the work between them.
             inputs = (ev for ev in records if ev.get("kind") in ("user", "rewind"))
@@ -300,6 +306,7 @@ class Controller:
         self.questions = questions.Questions(self.lock, self.questions_changed, self.send)
         if user_input:
             self.agent.user_input = self.questions
+            self.agent.command_permissions.panel = approvals.Panel(self)
         self.agent.guard_root = Path(cwd).resolve(strict=True)
         self.agent.log_to_stderr = False
         self.agent.observer = self.observe
@@ -444,6 +451,8 @@ class Controller:
             queued, waiting = list(self.queued), list(self.waiting)
         return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
                 "permission_mode": self.agent.permission_mode,
+                "approval": (self.agent.command_permissions.panel.current()
+                             if self.agent.command_permissions.panel else None),
                 "project": session.project_path(info), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
                 "elsewhere": bool(self.elsewhere and not self.busy),
@@ -1013,6 +1022,7 @@ class Controller:
             if self.shell_cancel is not None:
                 self.shell_cancel.set()
         if shell is not None:
+            self.agent.command_permissions.cancel_approval()
             if shell:
                 inputs.stop_shell(shell[0])
             return

@@ -52,7 +52,8 @@ def policy_options():
 def startup(mode, project, background=False, *, interactive=False):
     # A user who explicitly selected full access can still work without Node, a
     # Keychain item, or a functional sandbox. Start the sandbox once on switching back.
-    reviewer = decisions.OnDemandReviewer(interactive=interactive)
+    from freehand.approvals import review_history
+    reviewer = decisions.OnDemandReviewer(interactive=interactive, history=review_history)
     lock = threading.Lock()
     ready = False
     with ExitStack() as stack:

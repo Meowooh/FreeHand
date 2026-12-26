@@ -168,3 +168,21 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 6. OpenAI Codex Guardian
+
+OpenAI Codex, Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
+
+Source [openai/codex at rust-v0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs)
+(`cc8ab2ea5654c15673ca3095fee461c88429a0c3`).
+
+- The two bundled files `policy.md` and `policy_template.md` are unchanged from `prompts/templates/guardian/`.
+- `network_trigger.md` and `output_contract.md` are extracted and assembled from `guardian-context/src/action.rs`,
+  `guardian-context/src/transcript_record.rs` and `ext/guardian-reviewer/src/assessment.rs`.
+- `src/freehand/runtime/guardian.py` adapts the synchronous review schema, assessment parsing and prompt composition
+  to Freehand's Python host, sandbox requests and existing conversation records.
+- The full [Apache License](src/freehand/runtime/guardian_policy/LICENSE) and upstream
+  [NOTICE](src/freehand/runtime/guardian_policy/NOTICE) are also packaged in
+  `freehand/_internal/freehand/runtime/guardian_policy/` under the macOS app's Resources directory.

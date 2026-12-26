@@ -1,0 +1,17 @@
+#approval {
+  margin-bottom: 10px; padding: 14px; max-height: 46vh; overflow: auto; overscroll-behavior: contain;
+  background: var(--raised); color: var(--ink); border: 1px solid var(--hair); border-radius: var(--radius-l);
+  box-shadow: 0 5px 18px rgba(0,0,0,.055);
+}
+.approval-head, .approval-actions { display: flex; align-items: center; gap: 8px; }
+.approval-head { font-size: var(--text-m); overflow-wrap: anywhere; }
+.approval-head .i { color: var(--muted); height: 18px; width: 18px; flex: none; }
+.approval-project { margin-left: auto; background: var(--fill); border-radius: 6px; padding: 3px 7px;
+  max-width: 36%; color: var(--soft); font-size: var(--text-s); }
+#approval pre { margin: 11px 0 8px; padding: 9px 11px; background: var(--fill); border-radius: var(--radius-m);
+  white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); color: var(--soft);
+  max-height: 15vh; overflow: auto; user-select: text; }
+.approval-note { font-size: var(--text-s); color: var(--muted); margin-top: 7px; }
+.approval-actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 12px; }
+.approval-actions .btn:first-child { margin-right: auto; }
+.approval-settings { display: contents; }

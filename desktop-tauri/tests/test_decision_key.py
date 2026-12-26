@@ -93,13 +93,14 @@ def test_failed_verification_does_not_report_success(monkeypatch):
 
 def test_next_review_picks_up_rotation_without_resuming_paused_chats(monkeypatch):
     monkeypatch.delenv(decisions.KEY_ENV, raising=False)
+    monkeypatch.setattr(decisions, "use_plan", lambda: False)
     read = Mock(side_effect=["first", "second", "", "third"])
     monkeypatch.setattr(decisions, "keychain_key", read)
     seen = []
 
     def review(self, context, request):
         seen.append(self.key)
-        return (True, "allowed") if self.key else (False, "Decisions API key unavailable")
+        return (True, "allowed") if self.key else (False, "review key unavailable")
 
     monkeypatch.setattr(decisions.Reviewer, "review", review)
     check = decisions.OnDemandReviewer()

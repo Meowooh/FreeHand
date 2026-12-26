@@ -1,9 +1,10 @@
-// One trusted wrapper per command. Neither a grant nor its cache survives this process.
+// One trusted wrapper per command. Only the broker retains remembered grants.
 import fs from "node:fs";
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { SandboxManager, SandboxRuntimeConfigSchema } from "@anthropic-ai/sandbox-runtime";
 
+const pendingReviews = new Set();
 function ask(broker, context, request) {
   return new Promise(resolve => {
     const client = net.createConnection({path: broker.socket});
@@ -12,13 +13,16 @@ function ask(broker, context, request) {
       if (done) return;
       done = true;
       clearTimeout(deadline);
+      pendingReviews.delete(fail);
       client.destroy();
       resolve(answer);
     }
     const fail = () => finish({allow:false, reason:"review unavailable"});
     // An interactive auto-review may need both the API budget and a local confirmation.
-    const budget = broker.reviewer === "ask" ? 51000 : (broker.interactive ? 68000 : 16000);
+    const budget = (broker.reviewer === "ask" ? 0 : broker.review_timeout_ms) +
+      (broker.interactive ? 51000 : 2000);
     const deadline = setTimeout(fail, budget);
+    pendingReviews.add(fail);
     client.setEncoding("utf8");
     client.on("error", fail).on("end", fail);
     client.on("connect", () => {
@@ -78,6 +82,9 @@ async function main() {
     });
     return code;
   } finally {
+    // A client such as curl can time out while its proxy request is still
+    // waiting for approval. Close the broker sockets before draining the proxy.
+    for (const cancel of pendingReviews) cancel();
     await SandboxManager.reset();
   }
 }

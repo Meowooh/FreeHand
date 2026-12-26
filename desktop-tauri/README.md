@@ -2,7 +2,7 @@
 
 Rust 和 Tauri 2 管理窗口，WKWebView 加载内置 CLI 通过 `web --background` 提供的工作台。
 账户、会话、模型和工具执行仍归 Python 后端管理。权限入口在输入框下方。
-在「设置 → 通用 → 命令审批」添加或更换 Decision API Key，详见 [命令权限](../PERMISSIONS.md)。
+在「设置 → 通用 → 命令审批」查看 Guardian 审批来源、管理备用 API Key 和撤销项目授权，详见 [命令权限](../PERMISSIONS.md)。
 
 ## 本地构建
 
@@ -55,7 +55,7 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 
 窗口状态和待恢复草稿位于 `~/.freehand/desktop-tauri/`，未确认的草稿可能包含附件，请按私有数据保护。
 审批密钥设置仅在 Tauri 的通用页面出现。打开页面只查询条目元数据，密钥不经过网页或 HTTP 服务。
-WebKit 集成测试用模拟存储代替登录钥匙串。正式包在下次审批时读取当前密钥，保留原有的手动重试策略。
+WebKit 集成测试用模拟存储代替登录钥匙串。正式包优先使用 Freehand 的 ChatGPT 登录，未登录订阅时才读取备用密钥。
 退出时保留仍在执行的后台任务。重新打开只接入同一构建中符合隔离要求的后台。
 重启被拒绝时先保存工作并结束已有任务和终端。启动失败可检查上述 Node 路径和 `~/.freehand/web.guard.log`，
 分享日志前请去掉个人信息。更换安装目录或版本前先结束后台任务。

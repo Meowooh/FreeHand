@@ -76,22 +76,22 @@ def test_permission_decline_never_approves(monkeypatch):
     assert auto.calls == 1
 
 
-@pytest.mark.parametrize("choice,score,interact,approve,expected,ask", [
-    ("allow", .99, True, False, True, False),
-    ("deny", .99, True, True, False, False),
-    ("uncertain", .99, True, True, True, True),
-    ("uncertain", .99, True, False, False, True),
-    ("allow", .65, True, True, True, True),
-    ("deny", .65, True, True, True, True),
-    ("allow", .65, False, True, False, False),
-    ("uncertain", .99, False, True, False, False),
-    ("invalid", .99, True, True, False, False),
+@pytest.mark.parametrize("choice,interact,approve,expected,ask", [
+    ("allow", True, False, True, False),
+    ("deny", True, True, False, False),
+    ("uncertain", True, True, True, True),
+    ("uncertain", True, False, False, True),
+    ("allow", False, True, True, False),
+    ("deny", False, True, False, False),
+    ("uncertain", False, True, False, False),
+    ("invalid", True, True, False, False),
 ])
-def test_decision_handoff(monkeypatch, choice, score, interact, approve, expected, ask):
+def test_decision_handoff(monkeypatch, choice, interact, approve, expected, ask):
     from freehand.runtime import checks
     prompt = Mock(return_value=approve)
     monkeypatch.setattr(permissions, "dialog", prompt)
-    reviewer = decisions.Reviewer("synthetic-test", lambda *_: (checks.response(choice, score), ""))
+    reply = (None, "uncertain") if choice == "uncertain" else (checks.response(choice), "")
+    reviewer = decisions.Reviewer("synthetic-test", lambda *_: reply)
     request = {"reviewer": "auto", "project": "/tmp/example", "context": {"command": "fetch", "task": "test"},
                "request": {"kind": "network", "host": "example.invalid", "port": 443}}
     allowed, reason = decisions.adjudicate(reviewer, request, interactive=interact)
@@ -122,6 +122,7 @@ def test_only_desktop_and_interactive_cli_prompt_on_uncertainty(monkeypatch, com
 
 def failed_request(monkeypatch, reason, *, interactive=True):
     monkeypatch.delenv(decisions.KEY_ENV, raising=False)
+    monkeypatch.setattr(decisions, "use_plan", lambda: False)
     monkeypatch.setattr(decisions, "keychain_key", lambda: "")
     reviewer = decisions.OnDemandReviewer(interactive=interactive)
     transport = Mock(return_value=(False, reason))
@@ -138,8 +139,8 @@ def failed_request(monkeypatch, reason, *, interactive=True):
     ("HTTP 429", "速率限制"),
     ("HTTP 401", "密钥"),
     ("HTTP 503", "暂时无法使用"),
-    ("Decisions API key unavailable", "密钥"),
-    ("Decisions API unavailable", "暂时无法使用"),
+    ("review key unavailable", "密钥"),
+    ("review unavailable", "暂时无法使用"),
 ])
 def test_outage_pauses_review_until_explicit_retry(tmp_path, monkeypatch, reason, note):
     from freehand.runtime.agent import Agent
