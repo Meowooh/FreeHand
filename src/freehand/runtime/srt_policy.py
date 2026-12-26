@@ -39,7 +39,7 @@ def active():
     return _active is not None
 
 
-def validate_project(path: Path, install: Path) -> Path:
+def validate_project(path: Path, install: Path, *, web_workspace=False) -> Path:
     root = path.resolve(strict=True)
     home = Path.home().resolve()
     state = Path(os.environ.get("FREEHAND_HOME") or home / ".freehand").resolve()
@@ -49,9 +49,17 @@ def validate_project(path: Path, install: Path) -> Path:
         home / k for k in ("Documents", "Desktop", "Downloads", "workspace", "Library")
     }:
         raise ValueError("范围过大，请进入一个具体的项目目录")
-    if root.is_relative_to(home / "Library") or any(x.startswith(".") for x in root.parts):
+    # A no-project web chat is allocated one canonical directory by
+    # session.create. Never grant its parent, any other state, or a review root.
+    managed = (web_workspace and root == path and root.parent == state / "workspaces"
+               and re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", root.name) is not None)
+    parts = state.parent.parts if managed else root.parts
+    if root.is_relative_to(home / "Library") or any(x.startswith(".") for x in parts):
         raise ValueError("请勿从个人配置目录启动")
-    for item in (state, install, Path(sys.prefix).resolve(), Path(__file__).resolve().parents[2]):
+    protected = [install, Path(sys.prefix).resolve(), Path(__file__).resolve().parents[2]]
+    if not managed:
+        protected.append(state)
+    for item in protected:
         if root.is_relative_to(item) or item.is_relative_to(root):
             raise ValueError("项目不能与 Freehand 的程序、策略或会话目录重叠")
     if (root.is_relative_to("/private") and not root.is_relative_to("/private/tmp")) or root.parts[1] in {
@@ -134,7 +142,7 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     fixed, install, runner, private, ipc, roots, hosts = _active
     if not cwd:
         raise ValueError("缺少项目路径")
-    root = validate_project(Path(cwd), install)
+    root = validate_project(Path(cwd), install, web_workspace=fixed is None)
     if fixed is not None and root != fixed:
         raise ValueError("会话工作目录与启动项目不同")
     if bound is not None and root != Path(bound).resolve(strict=True):
