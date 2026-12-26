@@ -22,8 +22,8 @@ function ask(broker, context, request) {
     client.setEncoding("utf8");
     client.on("error", fail).on("end", fail);
     client.on("connect", () => {
-      const {token, reviewer, project} = broker;
-      client.write(JSON.stringify({token, reviewer, project, context, request}) + "\n");
+      const {token, reviewer, project, selection} = broker;
+      client.write(JSON.stringify({token, reviewer, project, selection, context, request}) + "\n");
     });
     client.on("data", chunk => {
       data += chunk;

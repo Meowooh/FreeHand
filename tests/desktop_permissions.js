@@ -63,18 +63,20 @@ test("default and menu selection are visible and do not start a chat on open", a
   assert.equal(p.chip.children[1], "询问我");
 });
 
-test("a stale menu or busy chat cannot change permissions", async () => {
+test("a stale menu cannot change another chat, a busy chat can switch in place", async () => {
   const p = fixture();
   p.pickPermissions();
-  p.view.session = "other";
-  await p.rows[2][1]();
-  p.pickPermissions();
-  p.view.state = {busy: true, permission_mode: "auto"};
+  p.view.session = "chat";
   await p.rows[2][1]();
   assert.equal(p.calls.length, 0);
+  p.view.state = {busy: true, permission_mode: "auto"};
+  p.pickPermissions();
+  await p.rows[2][1]();
+  assert.deepEqual(p.calls, [["/chat/permissions", "full"]]);
+  assert.equal(p.view.state.busy, true);
 });
 
-test("cancelled full access keeps the prior state until the backend confirms a change", async () => {
+test("failed full access keeps the prior state until the backend confirms a change", async () => {
   const p = fixture();
   p.api = async () => { throw Error("cancel"); };
   p.pickPermissions();

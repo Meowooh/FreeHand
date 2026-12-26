@@ -308,7 +308,8 @@ class Hub:
             # A live unrestricted turn keeps its original authorisation until
             # it ends. Revoke idle grants before returning control to a new UI.
             for chat in chats:
-                if chat.agent.permission_mode == "full" and (chat.busy or chat.shell_proc is not None):
+                if (chat.agent.command_permissions.running_full() or
+                        (chat.agent.permission_mode == "full" and (chat.busy or chat.shell_proc is not None))):
                     raise ApiError(409, "An unrestricted task is still running.")
             for chat in chats:
                 if chat.agent.permission_mode == "full":
@@ -1427,7 +1428,7 @@ class Handler(BaseHTTPRequestHandler):
                 return c.suggest(str(data.get("turn") or ""), cancel=data.get("cancel") is True)
             if action == "permissions":
                 with hub.permission_lock:
-                    c.change_permissions(data.get("mode"))
+                    c.change_permissions(data.get("mode"), data.get("expected"))
                 return {"state": c.state()}
             if action == "config":
                 c.configure(str(data.get("key")), data.get("value"), data.get("connection"))

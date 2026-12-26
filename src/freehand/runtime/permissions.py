@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import sys
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import threading
 import unicodedata
@@ -18,8 +19,8 @@ else:
 
 LABELS = {"ask": "询问我", "auto": "替我决定", "full": "完全访问"}
 ROWS = [
-    ("询问我", "额外权限由你批准"),
-    ("替我决定", "自动审批，拿不准时询问你"),
+    ("询问我", "项目沙箱，额外权限由你批准"),
+    ("替我决定", "项目沙箱，额外权限由 Decision API 审批"),
     ("完全访问", "关闭命令沙箱和审批"),
 ]
 _dialog_lock = threading.Lock()
@@ -65,6 +66,62 @@ def prepare(mode):
         _reviewer.retry()
 
 
+class Selection:
+    """One choice in one chat. Invalidate it on a switch, even if the user later switches back."""
+
+    _active = weakref.WeakValueDictionary()
+
+    def __init__(self, mode, previous=None):
+        self._mode = mode
+        self._generation = review_generation()
+        self.lock = threading.Lock()
+        self.changed = False
+        self.dialog = None
+        self._full = previous._full if previous is not None else weakref.WeakSet()
+        self.id = secrets.token_hex(16)
+        self._active[self.id] = self
+
+    @property
+    def mode(self):
+        # Retrying review in one chat must not re-enable it in other affected chats.
+        if self._mode == "auto" and self._generation != review_generation():
+            return "ask"
+        return self._mode
+
+    @classmethod
+    def lookup(cls, ident):
+        return cls._active.get(ident)
+
+    def switch(self, mode):
+        if mode not in LABELS:
+            raise ValueError("无效的权限选项")
+        if mode == self.mode:
+            return self
+        prepare(mode)
+        with self.lock:
+            replacement = Selection(mode, self)
+            self.changed = True
+            if self.dialog is not None:
+                try:
+                    self.dialog.kill()
+                except OSError:
+                    pass
+            return replacement
+
+    def start(self, *args, **kwargs):
+        # Serialize the spawn only. A running command retains its original OS sandbox.
+        with self.lock:
+            if self.changed:
+                raise RuntimeError("权限已切换，旧命令未启动。")
+            proc = osutil.popen(*args, **kwargs)
+            if self.mode == "full":
+                self._full.add(proc)
+            return proc
+
+    def running_full(self):
+        return any(p.returncode is None for p in self._full)
+
+
 def display_text(text):
     # Do not allow control codes or right-to-left overrides to hide parts of a command.
     return "".join(c if unicodedata.category(c) not in {"Cc", "Cf", "Zl", "Zp"}
@@ -86,27 +143,36 @@ result.gaveUp !== true && result.buttonReturned === q.button ? "approved" : "den
 """
 
 
-def dialog(title, message, button):
+def dialog(title, message, button, *, selection=None):
     if len(message) > 1100 or not _dialog_lock.acquire(blocking=False):
         return False
     try:
-        result = subprocess.run(
-            ["/usr/bin/osascript", "-l", "JavaScript", "-e", _DIALOG],
-            input=json.dumps(dict(title=title, message=message, button=button)).encode(),
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=49,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
-        return result.returncode == 0 and result.stdout.strip() == b"approved"
+        payload = json.dumps(dict(title=title, message=message, button=button)).encode()
+        with subprocess.Popen(
+                ["/usr/bin/osascript", "-l", "JavaScript", "-e", _DIALOG],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}) as proc:
+            if selection is not None:
+                with selection.lock:
+                    if selection.changed:
+                        proc.kill()
+                        return False
+                    selection.dialog = proc
+            try:
+                output, _ = proc.communicate(payload, timeout=49)
+                return (proc.returncode == 0 and output.strip() == b"approved"
+                        and (selection is None or not selection.changed))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return False
+            finally:
+                if selection is not None:
+                    with selection.lock:
+                        selection.dialog = None
     except (OSError, subprocess.SubprocessError):
         return False
     finally:
         _dialog_lock.release()
-
-
-def confirm_full(project):
-    return dialog("Freehand · 切换到完全访问？",
-                  "本会话的模型命令和 ! 命令将以你的权限运行，可联网、读取和删除项目外文件。"
-                  "仅在信任项目和任务时继续。\n\n项目\n" + display_text(str(project)),
-                  "开启完全访问")
 
 
 def original_bash(command, env=None):
@@ -121,7 +187,7 @@ def original_bash(command, env=None):
     return osutil.bash_argv(shell or "bash", command, env), env
 
 
-def ask(context, request, project, *, uncertain=False, outage=""):
+def ask(context, request, project, *, uncertain=False, outage="", selection=None):
     if not context or not context.get("command") or not project:
         return False, "missing or sensitive command context"
     kind = request["kind"]
@@ -137,11 +203,12 @@ def ask(context, request, project, *, uncertain=False, outage=""):
         message = f"{outage}。已切换为「询问我」，沙箱仍开启。恢复后可重新选择「替我决定」。\n\n" + message
     if len(message) > 1100:
         if outage:
-            dialog("Freehand · 自动审批不可用", f"{outage}。已切换为「询问我」。命令过长，本次已拒绝。", "知道了")
+            dialog("Freehand · 自动审批不可用", f"{outage}。已切换为「询问我」。命令过长，本次已拒绝。", "知道了",
+                   selection=selection)
         return False, "command too long to display safely"
     title = "Freehand · 自动审批无法确定，请你决定" if uncertain else "Freehand · 请求额外权限"
     if outage:
         title = "Freehand · 自动审批不可用"
-    if dialog(title, message, "允许这一次"):
+    if dialog(title, message, "允许这一次", selection=selection):
         return True, "approved"
     return False, "declined or local approval unavailable"

@@ -273,18 +273,26 @@ class OnDemandReviewer:
 
 def adjudicate(reviewer, req, *, interactive):
     context, request, project = req["context"], req["request"], req["project"]
+    selection = None
+    if req.get("selection") is not None:
+        selection = permissions.Selection.lookup(req["selection"])
+        if selection is None or selection.changed or selection.mode != req.get("reviewer"):
+            return False, "permission mode changed"
     if req.get("reviewer") == "ask":
-        return permissions.ask(context, request, project)
+        return permissions.ask(context, request, project, selection=selection)
     if req.get("reviewer") != "auto":
         return False, "invalid reviewer"
     allowed, reason = reviewer.review(context, request)
+    if selection is not None and selection.changed:
+        return False, "permission mode changed"
     if interactive and not allowed and reason.startswith("outage: "):
-        return permissions.ask(context, request, project, outage=reason[len("outage: "):])
+        return permissions.ask(context, request, project, outage=reason[len("outage: "):], selection=selection)
     if interactive and not allowed and reason.startswith("invalid reply: "):
-        permissions.dialog("Freehand · 自动审批不可用", "审批结果异常，本次请求已拒绝。已切换为「询问我」，沙箱仍开启。", "知道了")
+        permissions.dialog("Freehand · 自动审批不可用", "审批结果异常，本次请求已拒绝。已切换为「询问我」，沙箱仍开启。",
+                           "知道了", selection=selection)
     # A human can resolve uncertainty, never a hard denial or an invalid response.
     if interactive and not allowed and reason in ("uncertain", "low confidence"):
-        return permissions.ask(context, request, project, uncertain=True)
+        return permissions.ask(context, request, project, uncertain=True, selection=selection)
     return allowed, reason
 
 

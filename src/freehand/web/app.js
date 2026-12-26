@@ -3142,8 +3142,8 @@ async function drawService(name, fresh = false) {
 }
 
 const commandModes = [
-  { value: "ask", label: "询问我", detail: "额外权限由你批准" },
-  { value: "auto", label: "替我决定", detail: "自动审批，拿不准时询问你" },
+  { value: "ask", label: "询问我", detail: "项目沙箱，额外权限由你批准" },
+  { value: "auto", label: "替我决定", detail: "项目沙箱，额外权限由 Decision API 审批" },
   { value: "full", label: "完全访问", detail: "关闭命令沙箱和审批" }
 ];
 const currentPermissions = () => (view.state || view.overview)?.permission_mode;
@@ -3163,7 +3163,7 @@ function pickPermissions() {
   const anchor = $("permissions");
   const initial = view.session, cwd = view.cwd, current = currentPermissions();
   if (choosingPermissions || !current) return;
-  if (atWork(view.state) || view.shelling) return toast("请先结束当前任务，再切换命令权限。");
+  if (view.state?.elsewhere) return toast("此会话由其他进程管理。");
   const rows = commandModes.map(({ value, label, detail }) => {
     const line = el("span", "permission-option");
     const name = el("span", "menu-label", label);
@@ -3186,15 +3186,20 @@ function pickPermissions() {
 
 async function changePermissions(mode) {
   if (choosingPermissions) return;
-  if (atWork(view.state) || view.shelling) return toast("请先结束当前任务，再切换命令权限。");
+  if (view.state?.elsewhere) return toast("此会话由其他进程管理。");
+  const initial = view.session, expected = currentPermissions();
   choosingPermissions = true;
   try {
     if (!(await ensureSession())) return;
+    if ((initial && initial !== view.session) || currentPermissions() !== expected) return;
     const id = view.session;
-    const result = await api(at("permissions"), { mode });
+    const result = await api(at("permissions"), { mode, expected });
     if (id === view.session) {
-      setState(result.state);
-      toast("命令权限已切换为“" + commandModes.find(m => m.value === mode).label + "”");
+      // A turn can advance while the request is in flight. Only update the permission chip.
+      const applied = result.state.permission_mode;
+      setState({ ...view.state, permission_mode: applied });
+      const suffix = view.state?.busy || view.shelling ? "，从下一条命令生效" : "";
+      toast("命令权限已切换为“" + commandModes.find(m => m.value === applied).label + "”" + suffix);
     }
   } catch (err) {
     toast(err.message || "无法更改命令权限。");

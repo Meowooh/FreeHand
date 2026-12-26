@@ -385,25 +385,26 @@ def image_path(text: str, cwd: Path) -> Path | None:
 
 
 def run_shell(command: str, cwd: Path, max_chars: int = 40000,
-              started: Any = None, output: list[bytes] | None = None, *, permission_mode=None) -> tuple[int, str]:
+              started: Any = None, output: list[bytes] | None = None, *,
+              permission_mode=None, selection=None) -> tuple[int, str]:
     """Run the person's own `!command` under the same project policy as model commands.
     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
     from freehand.runtime import srt_policy, permissions
-    if permission_mode is None:
-        permission_mode = permissions.default_mode()
+    if selection is None:
+        selection = permissions.Selection(permissions.default_mode() if permission_mode is None else permission_mode)
     try:
-        if permission_mode == "full":
+        if selection.mode == "full":
             argv, env = permissions.original_bash(command)
         else:
-            argv, env = srt_policy.command(cwd, command, reviewer=permission_mode,
+            argv, env = srt_policy.command(cwd, command, selection=selection,
                                            task="Manual shell command requested directly by the user: " + command)
+        proc = selection.start(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, env=env)
     except FileNotFoundError as exc:
         return 127, f"bash: {exc}"
     except (OSError, ValueError, RuntimeError) as exc:
         return 126, f"Sandbox unavailable, command refused: {exc}"
-    proc = osutil.popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL, env=env)
     if started:
         started(proc)
     chunks = output if output is not None else []

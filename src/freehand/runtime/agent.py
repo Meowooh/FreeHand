@@ -750,8 +750,7 @@ class Agent:
         self.h = root
         self.guard_task = ""
         self.guard_root = None
-        self._review_generation = permissions.review_generation()
-        self._permission_mode = permissions.default_mode()
+        self.command_permissions = permissions.Selection(permissions.default_mode())
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
         self.out_dir = self.log_dir / "outputs"
@@ -829,19 +828,11 @@ class Agent:
 
     @property
     def permission_mode(self):
-        # Retrying review in one chat must not re-enable it in other affected chats.
-        if self._permission_mode == "auto" and self._review_generation != permissions.review_generation():
-            return "ask"
-        return self._permission_mode
+        return self.command_permissions.mode
 
     def set_permission_mode(self, mode):
         # Only the human-facing CLI and desktop handlers change this transient field.
-        if mode not in permissions.LABELS:
-            raise ValueError("无效的权限选项")
-        if mode != self.permission_mode:
-            permissions.prepare(mode)
-        self._review_generation = permissions.review_generation()
-        self._permission_mode = mode
+        self.command_permissions = self.command_permissions.switch(mode)
         self.prompt = self._full_prompt if mode == "full" else self._project_prompt
 
     # ---- files -------------------------------------------------------------------------------------------------- #
@@ -1694,8 +1685,9 @@ class Agent:
         if timeout < 1 or timeout > 86400:
             return f"bash: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
         cwd = self.cfg.get("workdir")
+        selection = self.command_permissions
         try:
-            if self.permission_mode == "full":
+            if selection.mode == "full":
                 if not cwd or (self.guard_root and Path(cwd).resolve(strict=True) != self.guard_root):
                     raise ValueError("会话项目与执行路径不一致")
                 env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
@@ -1703,7 +1695,7 @@ class Agent:
                 argv, env = permissions.original_bash(cmd, env)
             else:
                 argv, env = srt_policy.command(cwd, cmd, self.out_path(k), task=self.guard_task,
-                                               args=args, bound=self.guard_root, reviewer=self.permission_mode)
+                                               args=args, bound=self.guard_root, selection=selection)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"bash: sandbox unavailable, command refused: {exc}"
         outfile = self.out_path(k)
@@ -1715,8 +1707,11 @@ class Agent:
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            p = _osutil.popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, env=env)
+            try:
+                p = selection.start(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=env)
+            except RuntimeError as exc:
+                return f"bash: {exc}"
             with self._cancel_lock:
                 self._proc = p
                 cancelled = self._cancel.is_set()

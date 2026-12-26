@@ -75,11 +75,12 @@ def classify(script, depth=0):
     return _operation(words, depth)
 
 
-def confirm(root, command, *, interactive):
+def confirm(root, command, *, interactive, selection=None):
     reason = classify(command)
     if not reason:
         return
     message = (f"这条命令可能{reason}。请确认目标和备份。沙箱仍会限制项目外的访问。"
                f"\n\n项目\n{permissions.display_text(str(root))}\n\n命令\n{permissions.display_text(command)}")
-    if not interactive or not permissions.dialog("Freehand · 有丢失数据的风险", message, "仅运行这一次"):
+    if not interactive or not permissions.dialog("Freehand · 有丢失数据的风险", message, "仅运行这一次",
+                                                 selection=selection):
         raise ValueError(f"未获本机确认，已拒绝{reason}")

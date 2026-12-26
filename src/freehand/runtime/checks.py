@@ -136,10 +136,10 @@ def review_checks(runtime, policy, install, srt):
         def run(cmd, **args):
             return agent.tool_bash({"command": cmd, **args}, 2)
         with policy.session(root, install, srt, reviewer, review_roots=[other]):
-            result = run("printf ok > marker; cat marker; cat ../other/fixture.txt")
+            result = run("printf ok > marker; cat marker; cat ../other/fixture.txt", read_file="", write_file="")
             require("ok" in result and "outside-data" not in result and reviewer.calls == 0, result)
             result = run("cat ../other/fixture.txt; cat ../other/sibling; echo changed > ../other/fixture.txt",
-                         read_file=str(f))
+                         read_file=str(f), write_file="")
             require("outside-data" in result and "unapproved" not in result and f.read_text()=="outside-data", result)
             result = run("cat ../other/fixture.txt")
             require("outside-data" not in result and reviewer.calls == 1, result)
@@ -194,11 +194,11 @@ def review_checks(runtime, policy, install, srt):
             require("changed" not in run("cat ../other/fixture.txt"), "manual permission persisted")
             require("403" in run(cmd), "manual network denial")
             require(prompt.call_count == 3 and reviewer.calls == 4, "manual approval called API")
-            choose(2, 0)
+            choose(None)
             require(agent.permission_mode == "ask", "full access on cancel")
-            choose(2, 1)
+            choose(2)
             require(agent.permission_mode == "full" and "read_file" not in str(agent.tools),
-                    "CLI full-access confirmation")
+                    "CLI full-access selection")
             choose(1)
             require(agent.permission_mode == "auto" and "read_file" in str(agent.tools),
                     "restore project sandbox")

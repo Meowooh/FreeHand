@@ -1031,27 +1031,19 @@ class Controller:
         if snap is not None:
             snap.wait()
 
-    def change_permissions(self, mode: str) -> None:
+    def change_permissions(self, mode: str, expected: str | None = None) -> None:
         from freehand.runtime import permissions
         if not isinstance(mode, str) or mode not in permissions.LABELS:
             raise ControlError("无效的权限选项。")
 
-        def check():
-            if self.busy or self.shell_proc is not None or self.elsewhere or self.closed:
-                raise ControlError("请先结束当前任务，再切换命令权限。")
-            return self.agent.permission_mode, self.asked_at
-
         with self.lock:
-            prior = check()
-            if prior[0] == mode:
-                return
-        # Only a fresh local confirmation may elevate a live chat. Do not hold the
-        # controller lock while waiting for the user or accept a stale response.
-        if mode == "full" and not permissions.confirm_full(self.cwd):
-            raise ControlError("已取消完全访问，原有权限保持不变。")
-        with self.lock:
-            if check() != prior:
+            if self.elsewhere or self.closed:
+                raise ControlError("会话已关闭或由其他进程管理。")
+            current = self.agent.permission_mode
+            if expected is not None and expected != current:
                 raise ControlError("会话状态已变化，请重新选择权限。")
+            if current == mode:
+                return
             try:
                 self.agent.set_permission_mode(mode)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -1076,6 +1068,7 @@ class Controller:
                 raise ControlError("A shell command is already running. Stop it before starting another.")
             self.invalidate_suggestion()
             self.shell_proc, self.shell_cancel = box, cancel
+            selection = self.agent.command_permissions
 
         def started(proc: Any) -> None:
             with self.lock:
@@ -1086,7 +1079,7 @@ class Controller:
         try:
             self.emit({"type": "shell_start", "command": command})
             rc, output = inputs.run_shell(command, self.cwd, int(self.agent.cfg.get("tool_output_max_chars") or 40000),
-                                          started=started, permission_mode=self.agent.permission_mode)
+                                          started=started, selection=selection)
         finally:
             with self.lock:
                 self.shell_proc = self.shell_cancel = None

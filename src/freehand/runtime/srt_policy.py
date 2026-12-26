@@ -102,20 +102,33 @@ def session(project, install, srt, reviewer, *, hosts=(), review_roots=(), inter
 
 
 def extra_access(args, root, roots):
-    # A single, existing regular file. Never broaden an exception to its parent.
-    requested = [(k, args[k]) for k in ("read_file", "write_file") if args.get(k) is not None]
+    # Some providers fill every optional string with "". Only a real path requests access.
+    requested = []
+    for key in ("read_file", "write_file"):
+        name = args.get(key)
+        if name is None or (isinstance(name, str) and not name.strip()):
+            continue
+        if not isinstance(name, str) or any(c in name for c in "*?[]{}\\\n\r\0"):
+            raise ValueError("expected an exact file path")
+        path = Path(name)
+        candidate = root / path
+        if candidate.is_relative_to(root) and ".." not in path.parts:
+            # A redundant project hint never adds a grant. The sandbox still protects
+            # sensitive files, .git writes and symlinks that point outside the project.
+            if not candidate.resolve().is_relative_to(root):
+                raise ValueError("project path points outside the sandbox")
+            continue
+        requested.append((key, path))
     if not requested:
         return None
-    if len(requested) != 1 or not isinstance(requested[0][1], str):
+    # A single, existing regular file. Never broaden an exception to its parent.
+    if len(requested) != 1:
         raise ValueError("request one exact external file only")
-    mode, name = requested[0]
-    path = Path(name)
-    if not path.is_absolute() or any(c in name for c in "*?[]{}\\\n\r") or any(
+    mode, path = requested[0]
+    if not path.is_absolute() or any(
             x.startswith(".") or x.lower().endswith((".key", ".pem", ".p12", ".pfx"))
             or x.lower() in ("id_rsa", "id_ed25519") for x in path.parts):
         raise ValueError("hidden, wildcard or sensitive paths are never granted")
-    if path.is_relative_to(root):
-        raise ValueError("project files need no extra permission")
     if not any(path.is_relative_to(folder) for folder in roots):
         raise ValueError("outside configured --review-root directories")
     if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_nlink != 1:
@@ -132,10 +145,12 @@ def access_note():
     return "\n" + root_note + " Pre-authorized HTTPS hosts: " + json.dumps(hosts) + ".\n"
 
 
-def command(cwd, script, output=None, *, task="", args=None, bound=None, terminal=False, reviewer=None):
+def command(cwd, script, output=None, *, task="", args=None, bound=None, terminal=False, reviewer=None, selection=None):
     if _active is None:
         raise RuntimeError("未启动沙箱")
-    if reviewer is None:
+    if selection is not None:
+        reviewer = selection.mode
+    elif reviewer is None:
         reviewer = "auto"
     if reviewer not in ("ask", "auto"):
         raise ValueError("无效的审批设置")
@@ -154,7 +169,7 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     if "\0" in script:
         raise ValueError("NUL in command")
     extra = extra_access(args or {}, root, roots)
-    impact.confirm(root, script, interactive=ipc["interactive"])
+    impact.confirm(root, script, interactive=ipc["interactive"], selection=selection)
     # Separate scratch trees for different projects in the desktop service.
     scratch = private / hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
     scratch.mkdir(mode=0o700, exist_ok=True)
@@ -194,6 +209,7 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     # Only the trusted JS wrapper reads this file, then unlinks it before launching Bash.
     with tempfile.NamedTemporaryFile(mode="w", prefix="job-", dir=private, delete=False) as f:
         json.dump({"config": config, "command": inner, "extra": extra,
-                   "broker": {**ipc, "reviewer": reviewer, "project": str(root)},
+                   "broker": {**ipc, "reviewer": reviewer, "project": str(root),
+                              "selection": selection.id if selection is not None else None},
                    "context": decisions.evidence(root, script, task), "terminal": terminal}, f)
     return [str(_NODE), str(runner), f.name], env

@@ -1306,7 +1306,7 @@ class Interactive:
     message for its next step; Esc or Ctrl-C stops the turn; Ctrl-D quits when idle."""
 
     BUSY_OK = {"/help", "/status", "/usage", "/thinking", "/theme", "/skills", "/diff", "/copy", "/quit", "/vim",
-               "/mouse"}
+               "/mouse", "/permissions"}
 
     def __init__(self, session_dir: Path, cwd: Path, *, console: Console | None = None,
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
@@ -1939,7 +1939,7 @@ class Interactive:
         procs: list[Any] = []
         try:
             if self.prompt is None:                       # no screen to keep alive (a test, a pipe)
-                rc, output = inputs.run_shell(command, self.cwd, limit, permission_mode=self.agent.permission_mode)
+                rc, output = inputs.run_shell(command, self.cwd, limit, selection=self.agent.command_permissions)
             else:
                 # in a thread, with a line saying it runs: the screen froze, and Esc could not stop it
                 # (it has no keyboard: an editor or a password prompt waits until Esc)
@@ -1947,7 +1947,7 @@ class Interactive:
                 done, got = self.wait(f"Running {command.splitlines()[0][:48]}",
                                       lambda: inputs.run_shell(command, self.cwd, limit, started=procs.append,
                                                                output=chunks,
-                                                               permission_mode=self.agent.permission_mode),
+                                                               selection=self.agent.command_permissions),
                                       tail=lambda: inputs.shown_so_far(chunks))
                 if not done:
                     if procs:
@@ -2558,13 +2558,9 @@ class Interactive:
                                subtitle="仅当前会话 · Esc 取消", filterable=False)
             if pick is not None and modes[pick] != current:
                 mode = modes[pick]
-                if mode == "full":
-                    confirm = self.select("切换到完全访问？",
-                                          [("取消", "保留当前权限"), ("开启完全访问", "关闭命令沙箱与审批")],
-                                          subtitle="模型和 ! 命令将能以你的权限联网、读取和删除项目外文件。",
-                                          initial=0, filterable=False)
-                    if confirm != 1:
-                        return None
+                if current != self.agent.permission_mode:
+                    self.say("会话状态已变化，请重新选择权限。", "warn")
+                    return None
                 try:
                     self.agent.set_permission_mode(mode)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
