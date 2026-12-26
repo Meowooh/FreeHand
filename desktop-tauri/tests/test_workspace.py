@@ -7,6 +7,14 @@ from freehand import access, inputs, session
 from freehand.runtime import srt_policy
 
 
+def test_unattended_destructive_request_stops_before_start(tmp_path):
+    project = tmp_path / "example"
+    project.mkdir()
+    # Only ask the policy to construct an argv. No shell is launched here.
+    with pytest.raises(ValueError, match="未获本机确认"):
+        srt_policy.command(project, "rm -rf build", reviewer="auto")
+
+
 def test_no_project_scope(tmp_path, monkeypatch):
     state = tmp_path / ".freehand"
     monkeypatch.setenv("FREEHAND_HOME", str(state))

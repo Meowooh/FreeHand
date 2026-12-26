@@ -7,9 +7,9 @@ import hashlib
 import re
 import shlex
 if __package__:
-    from . import decisions
+    from . import decisions, impact
 else:
-    import decisions
+    import decisions, impact
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -154,6 +154,7 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     if "\0" in script:
         raise ValueError("NUL in command")
     extra = extra_access(args or {}, root, roots)
+    impact.confirm(root, script, interactive=ipc["interactive"])
     # Separate scratch trees for different projects in the desktop service.
     scratch = private / hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
     scratch.mkdir(mode=0o700, exist_ok=True)
