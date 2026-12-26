@@ -1,6 +1,6 @@
 # Freehand 权限版 · Apple Silicon Mac
 
-这个个人分支基于 Microsoft FreeHand v0.1.6。它修改了 CLI、桌面主进程和本地服务，仍使用原有的账号、会话和模型配置。
+这个个人分支基于 Microsoft FreeHand v0.1.6。Tauri 桌面端仍使用原有的账号、会话和模型配置。
 打开 Freehand 直接进入工作区。点击输入框下方、模型旁边显示当前权限的按钮，即可展开选择菜单。
 终端直接运行 freehand，使用 /permissions 切换。任务执行中不能切换。
 
@@ -12,32 +12,36 @@
 
 桌面、CLI 和非交互任务默认使用「替我决定」，启动时不要求选择。切换仅影响当前会话。
 桌面和交互 CLI 中，自动审批不确定或置信度不足时会弹出本机授权框，只放行本次申请。
-明确拒绝、无效响应、鉴权或额度错误不放行。无人值守的自动审批遇到不确定时也拒绝。
+自动审批只使用 OpenAI API Key。未配置密钥、鉴权失败、限流、额度用尽或连接异常时，
+同一后台进程中使用自动审批的会话切到「询问我」。本机弹窗说明原因，你可以批准或拒绝这一次申请。
+处理好密钥或服务恢复后，在需要的会话中重新选择「替我决定」。其他已暂停的会话保持「询问我」。
+明确拒绝时不会再请求放行。响应格式异常时拒绝这一次申请，并提示已暂停自动审批。
+无人值守时，不确定和服务异常都拒绝。以上情况都不会关闭沙箱。
 会话中切到「完全访问」需要再次确认。重启后不自动恢复「完全访问」。
 切换不会撤销已经完成的操作，也不会重新隔离已经启动的进程。
 
-## 安装和验证
+## 使用和验证
 
 - 目标平台是 Apple Silicon macOS，需要 Homebrew Node.js 22.12 或更新版本位于 `/opt/homebrew/bin/node`。
   应用包含 CLI 和固定版本的 sandbox-runtime。项目沙箱依赖 macOS Seatbelt。
-- 从本仓库自己的构建取得 `Freehand.app`。构建为本机临时签名，未经 Apple 公证，不是 Microsoft 官方发行版。
-  请验证来源和校验和，把原来的应用备份后将新应用放入 `/Applications`。
-- CLI 可直接运行应用内的可执行文件，也可以将 PATH 上的 `freehand` 链接到下方的文件。先备份原有链接。
+- 个人构建使用本地临时签名，未经 Apple 公证，macOS 可能阻止启动。先核对来源和 SHA-256。
+- 在已解压出 `Freehand.app` 的目录中，可以直接运行内置 CLI，无需单独安装。
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-ln -s /Applications/Freehand.app/Contents/Resources/freehand/freehand "$HOME/.local/bin/freehand"
-freehand --check-permissions
+./Freehand.app/Contents/Resources/freehand/freehand --check-permissions
 ```
 
 离线自检使用临时项目和模拟审批。已有 Freehand Guard 审批密钥的用户可继续使用原来的钥匙串条目。
-如需更新密钥，运行 `freehand --set-decisions-key`，按提示在终端中输入。主模型和审批服务分别配置。
+如需更新密钥，运行 `./Freehand.app/Contents/Resources/freehand/freehand --set-decisions-key`，
+按提示在终端中输入。主模型和审批服务分别配置。
 请勿把密钥写入命令行、仓库或工作流。首次选择「替我决定」不会调用真实服务，直到有额外权限请求。
 
 ## 权限覆盖范围
 
-- 模型 Bash 和手输 `!` 命令使用当前会话权限。项目内普通读写不需审批，**删除项目文件也可能直接执行**。
-  重要文件请另行备份。沙箱不覆盖主进程、编辑器、Git 面板、MCP、快照等其他功能。
+- 模型 Bash 和手输 `!` 命令使用当前会话权限。项目内普通读写不需审批。沙箱模式下，
+  识别到递归删除、丢弃 Git 改动、删库或清表等高风险命令时，单独请求本机确认，无人值守时拒绝。
+  这项检查无法识别所有命令、脚本或远端操作，项目文件仍可能被删除，重要文件请另行备份。
+  沙箱不覆盖主进程、编辑器、Git 面板、MCP、快照等其他功能。
 - 通过沙箱代理访问新的公网域名（80 或 443 端口）时按域名和端口审批，每条命令单独授权。
   预授权 HTTPS 域名可配置在 `~/.freehand/guard.json` 的 `allow_hosts` 数组中。
   已获批的目标可以接收数据。此功能不会解析 HTTPS 正文。
@@ -48,35 +52,10 @@ freehand --check-permissions
   手动审批的并发请求、关闭弹窗、无法完整显示或超过 45 秒均会拒绝。命令自己的超时可能更短。
 - 已经打开的集成终端有自己的权限。以沙箱模式启动的后台会为集成终端保持离线隔离。
   如需彻底撤回完全访问，请结束所有任务和终端并完全退出应用。配置了未隔离 hooks 时无法启用沙箱。
-- 审批服务不可用可以手动选「询问我」。如果主模型本身不可用，更改命令权限无法恢复模型服务。
+- 如果主模型本身不可用，更改命令权限无法恢复模型服务。
 
 ## 手动跟进上游
 
-保留 `permissions` 分支中的修改，在本地合并上游需要的发布标签。下方示例中的标签替换为希望跟进的版本。
-
-```sh
-git switch permissions
-git remote add upstream https://github.com/microsoft/FreeHand.git
-git fetch upstream --tags
-git merge v0.1.6
-```
-
-已有 upstream 时跳过添加远程仓库。处理冲突后复核 Bash、手动命令、权限菜单、桌面服务和打包目录，运行以下检查。
-
-```sh
-uv sync --locked --extra dev --python 3.12
-npm ci --prefix sandbox --ignore-scripts
-uv run --no-sync pytest -q tests/test_permissions.py
-node --test tests/desktop_permissions.js
-.venv/bin/freehand --check-permissions
-cd desktop
-npm ci
-npm run bundle:cli
-npx --no-install electron-builder --mac dir --arm64 --publish never \
-  --config.electronDist="$PWD/node_modules/electron/dist" \
-  --config.mac.identity=- --config.mac.notarize=false --config.mac.hardenedRuntime=false
-```
-
-专用工作流 **Freehand permissions for Mac** 只接受手动触发。在 Actions 里选择 `permissions` 分支运行。
-它会生成 ZIP 和 SHA-256 校验文件。勾选 draft 时还会建立预发布草稿，发布需另行确认。
-没有自动跟进上游、自动发布或自动安装。上游 README 中的官方安装命令会安装原版。
+在 `tauri-permissions` 的临时分支中手动合入选定的上游版本。保留上游 `desktop/` 作为接口参考。
+复核 Bash、手动命令、权限菜单和本地服务，按 [Tauri 构建与验证](desktop-tauri/README.md) 检查后再合回。
+工作流 **Freehand Tauri for Apple Silicon** 只接受手动触发，不会同步上游或安装应用。

@@ -1,0 +1,76 @@
+name: Freehand Tauri for Apple Silicon
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Also create a draft prerelease on this fork
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'Meowooh/FreeHand' && github.ref == 'refs/heads/tauri-permissions'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Prepare a disposable Apple Silicon builder
+        run: |
+          test "$(uname -m)" = arm64
+          if [ ! -x /opt/homebrew/bin/node ]; then
+            mkdir -p /opt/homebrew/bin
+            ln -s "$(command -v node)" /opt/homebrew/bin/node
+          fi
+          rustup toolchain install 1.96.1 --profile minimal
+          echo 'RUSTUP_TOOLCHAIN=1.96.1' >> "$GITHUB_ENV"
+          echo "FH_WORK=$RUNNER_TEMP/freehand" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/freehand/target" >> "$GITHUB_ENV"
+          uv sync --locked --extra dev --python 3.12
+          uv pip install --python .venv/bin/python pyinstaller==6.22.3
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          npm ci --prefix sandbox --ignore-scripts --no-audit --no-fund
+      - name: Run desktop and offline guard tests
+        run: bash desktop-tauri/scripts/check.sh
+      - name: Freeze the CLI, verify WebKit and check the extracted zip
+        run: |
+          bash desktop-tauri/scripts/cli.sh
+          python desktop-tauri/scripts/bundle.py --smoke
+          python desktop-tauri/scripts/bundle.py --output "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Freehand-Tauri-macOS-arm64
+          path: ${{ runner.temp }}/packages/*
+          if-no-files-found: error
+
+  draft:
+    if: inputs.draft && github.repository == 'Meowooh/FreeHand' && github.ref == 'refs/heads/tauri-permissions'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Freehand-Tauri-macOS-arm64
+      - name: Create a draft after verifying the checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c *.sha256
+          gh release create "tauri-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Freehand Tauri for Mac · build $GITHUB_RUN_NUMBER" \
+            --notes "Personal Apple Silicon build with a local ad-hoc signature. Requires Homebrew Node." \
+            *.zip *.sha256

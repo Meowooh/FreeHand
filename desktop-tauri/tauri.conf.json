@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Freehand",
+  "version": "0.1.6",
+  "identifier": "io.github.meowooh.freehand",
+  "build": { "frontendDist": "generated" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": { "capabilities": [] }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../desktop/build/icon-mac.png"],
+    "macOS": { "minimumSystemVersion": "13.0" }
+  }
+}
