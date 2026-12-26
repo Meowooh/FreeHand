@@ -244,6 +244,8 @@ class Hub:
         self._signin_lock = threading.Lock()
         self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
         self.build = ""                              # set by a background server (daemon.py), for its client
+        self.desktop_id = ""
+        self.permission_lock = threading.Lock()
         self.active = time.time()                    # the last request: a background server ends once idle
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
@@ -278,7 +280,26 @@ class Hub:
 
     def busy(self) -> bool:
         with self.lock:
-            return any(c.busy for c in self.controllers.values())
+            return any(c.busy or c.shell_proc is not None for c in self.controllers.values())
+
+    def resume_desktop(self, code: str) -> None:
+        from freehand.runtime import srt_policy
+        if (not self.desktop_id or self.desktop_id != code or not srt_policy.active()
+                or permissions.default_mode() == "full" or not self.permission_lock.acquire(blocking=False)):
+            raise ApiError(409, "This service is not available for handoff.")
+        try:
+            with self.lock:
+                chats = list(self.controllers.values())
+            # A live unrestricted turn keeps its original authorisation until
+            # it ends. Revoke idle grants before returning control to a new UI.
+            for chat in chats:
+                if chat.agent.permission_mode == "full" and (chat.busy or chat.shell_proc is not None):
+                    raise ApiError(409, "An unrestricted task is still running.")
+            for chat in chats:
+                if chat.agent.permission_mode == "full":
+                    chat.change_permissions("ask")
+        finally:
+            self.permission_lock.release()
 
     def idle_for(self) -> float:
         """How long nothing has run and no page has been open (0 while either)."""
@@ -1157,6 +1178,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(409, "Something is running here.")
             hub.on_shutdown()
             return {"ok": True}
+        if parts == ["api", "desktop-resume"]:
+            hub.resume_desktop(str(data.get("desktop", "")))
+            return {"ok": True}
         if parts == ["api", "trust"]:
             session.set_trust(hub.folder(data.get("cwd")), bool(data.get("trusted")))
             return {"ok": True}
@@ -1284,7 +1308,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "suggestion":
                 return c.suggest(str(data.get("turn") or ""), cancel=data.get("cancel") is True)
             if action == "permissions":
-                c.change_permissions(data.get("mode"))
+                with hub.permission_lock:
+                    c.change_permissions(data.get("mode"))
                 return {"state": c.state()}
             if action == "config":
                 c.configure(str(data.get("key")), data.get("value"))

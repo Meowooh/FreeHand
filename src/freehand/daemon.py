@@ -34,11 +34,10 @@ def state_path() -> Path:
     return auth.home() / "web.guard.json"
 
 
-def build_id() -> str:
+def code_id() -> str:
     """What this installation's code is: changes with any file of the package, unlike the version number."""
     root = Path(__file__).resolve().parent
     h = hashlib.sha256()
-    h.update(os.environ.get("FREEHAND_GUARD_INSTANCE", "").encode())
     h.update(permissions.default_mode().encode())
     if getattr(sys, "frozen", False):
         with open(sys.executable, "rb") as binary:
@@ -49,6 +48,30 @@ def build_id() -> str:
             h.update(str(p.relative_to(root)).encode())
             h.update(p.read_bytes())
     return h.hexdigest()[:16]
+
+
+def build_id(code: str | None = None) -> str:
+    instance = os.environ.get("FREEHAND_GUARD_INSTANCE", "")
+    return hashlib.sha256(((code or code_id()) + instance).encode()).hexdigest()[:16]
+
+
+def desktop_id(code: str) -> str:
+    # Only the bundled Tauri launcher opts in. A different build, command-line
+    # policy, or unrestricted server must never be attached to a fresh window.
+    if (permissions.default_mode() in ("auto", "ask")
+            and os.environ.get("FREEHAND_GUARD_INSTANCE", "").startswith("tauri-")):
+        return code
+    return ""
+
+
+def reattach(state: dict[str, Any], code: str) -> bool:
+    fingerprint = desktop_id(code)
+    if not fingerprint or state.get("desktop") != fingerprint:
+        return False
+    try:
+        return _call(state, "/api/desktop-resume", {"desktop": fingerprint}).get("ok") is True
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
+        return False
 
 
 def _port(state: dict[str, Any]) -> int:
@@ -111,7 +134,8 @@ def ensure(cwd: Path) -> dict[str, Any]:
     """The address of a background server of this build, started when there is none. {"url", "version", "reused",
     "stale"}: stale when an older build is kept because something is running in it."""
     from freehand import __version__
-    build = build_id()
+    code = code_id()
+    build = build_id(code)
     state = read_state()
     answer = ping(state) if state else None
     if state and not answer and type(state.get("pid")) is int and state["pid"] > 0:
@@ -122,7 +146,7 @@ def ensure(cwd: Path) -> dict[str, Any]:
         else:
             raise RuntimeError("已有后台尚未通过身份验证，请等待其退出后重试。")
     if answer is not None:
-        if answer.get("build") == build:
+        if answer.get("build") == build or (answer.get("busy") and reattach(state, code)):
             return {"url": state["url"], "version": __version__, "reused": True, "stale": False}
         if answer.get("busy"):
             return {"url": state["url"], "version": answer.get("version"), "reused": True, "stale": True}
@@ -175,10 +199,12 @@ def serve(cwd: Path) -> int:
     """Run as the background server: say where in web.json (readable by this account only), end when idle."""
     from freehand import __version__, server
     httpd, hub = server.make_server(cwd, 0)
-    build = build_id()
+    code = code_id()
+    build = build_id(code)
     hub.build = build
+    hub.desktop_id = desktop_id(code)
     state = {"url": server.address(httpd, hub), "token": hub.token, "pid": os.getpid(), "build": build,
-             "version": __version__, "started": time.time()}
+             "version": __version__, "started": time.time(), "desktop": hub.desktop_id}
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")

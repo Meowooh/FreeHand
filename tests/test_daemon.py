@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 import urllib.error
@@ -139,3 +140,25 @@ def test_a_reused_port_never_gets_local_credentials():
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the desktop guard runs on macOS")
+def test_fresh_tauri_launch_can_recover_a_running_sandbox_terminal(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "tauri-first")
+    daemon.ensure(tmp_path)
+    state = daemon.read_state()
+    try:
+        daemon._call(state, "/api/trust", {"cwd": str(tmp_path), "trusted": True})
+        chat = daemon._call(state, "/api/sessions", {"cwd": str(tmp_path)})["id"]
+        body = {"session": chat, "action": "start"}
+        terminal = daemon._call(state, "/api/workbench/terminal", body)["id"]
+        assert daemon.ping(state)["busy"]
+        monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "tauri-second")
+        result = daemon.ensure(tmp_path)
+        assert result["reused"] and not result["stale"]
+        assert daemon.read_state()["pid"] == state["pid"]
+        monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "unrelated")
+        assert daemon.ensure(tmp_path)["stale"]
+        daemon._call(state, "/api/workbench/terminal", {**body, "id": terminal, "action": "close"})
+    finally:
+        stop(state)
