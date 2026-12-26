@@ -15,6 +15,8 @@ const ICONS = {
   moreVertical: "M12 5h.01M12 12h.01M12 19h.01", overview: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5",
   stop: "M8.5 8.5h7v7h-7z", close: "M6 6l12 12M18 6L6 18", check: "M5 12.5l4.5 4.5L19 7.5",
   plus: "M12 5v14M5 12h14", search: "M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM20 20l-4.4-4.4",
+  accessShield: "M12 3l8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6z M8.6 12l2.3 2.3 4.6-4.6",
+  accessAlert: "M12 3L2 20h20z M12 9v4 M12 16v.2",
   chev: "M9 6l6 6-6 6", down: "M7 10l5 5 5-5", up: "M7 14l5-5 5 5", back: "M15 6l-6 6 6 6",
   external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   phone: "M8.5 3h7A1.5 1.5 0 0 1 17 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 19.5v-15A1.5 1.5 0 0 1 8.5 3z"
@@ -1853,6 +1855,9 @@ function showEvent(ev) {
       endGroup();
       add(el("div", "note", "Shared with the model: " + (ev.text.split("\n")[1] || ev.text.split("\n")[0])));
       break;
+    case "permissions":
+      if (!view.replaying && view.state) setState({ ...view.state, permission_mode: ev.mode });
+      break;
     case "title":                                     // named after its first exchange
       if (document.activeElement !== $("title")) setState({ ...view.state, title: ev.title });
       loadOverview().catch(() => {});
@@ -3136,7 +3141,70 @@ async function drawService(name, fresh = false) {
   } catch { /* the name stays; a ring that cannot be read is not drawn */ } finally { serviceLimits.asking = false; }
 }
 
+const commandModes = [
+  { value: "ask", label: "询问我", detail: "额外权限由你批准" },
+  { value: "auto", label: "替我决定", detail: "自动审批，拿不准时询问你" },
+  { value: "full", label: "完全访问", detail: "关闭命令沙箱和审批" }
+];
+const currentPermissions = () => (view.state || view.overview)?.permission_mode;
+function drawPermissions() {
+  const chip = $("permissions");
+  const mode = commandModes.find(m => m.value === currentPermissions());
+  chip.hidden = !mode;
+  if (!mode) return;
+  chip.dataset.mode = mode.value;
+  chip.replaceChildren(icon(mode.value === "full" ? "accessAlert" : "accessShield"), mode.label, icon("down"));
+  chip.title = mode.detail + "  /permissions";
+  chip.setAttribute("aria-label", "命令权限 · " + mode.label);
+}
+
+let choosingPermissions = false;
+function pickPermissions() {
+  const anchor = $("permissions");
+  const initial = view.session, cwd = view.cwd, current = currentPermissions();
+  if (choosingPermissions || !current) return;
+  if (atWork(view.state) || view.shelling) return toast("请先结束当前任务，再切换命令权限。");
+  const rows = commandModes.map(({ value, label, detail }) => {
+    const line = el("span", "permission-option");
+    const name = el("span", "menu-label", label);
+    if (value === current) name.append(icon("check"));
+    line.append(name, el("span", "permission-note", detail));
+    const select = () => {
+      if (initial !== view.session || cwd !== view.cwd || current !== currentPermissions()) return;
+      if (value !== current) return changePermissions(value);
+    };
+    return [line, select, value === "full" ? "danger" : ""];
+  });
+  const menu = popMenu(anchor, rows, "permissions-menu");
+  if (!menu) return;
+  menu.setAttribute("aria-label", "当前会话的命令权限");
+  menu.querySelectorAll("button").forEach((button, i) => {
+    button.setAttribute("role", "menuitemradio");
+    button.setAttribute("aria-checked", String(commandModes[i].value === current));
+  });
+}
+
+async function changePermissions(mode) {
+  if (choosingPermissions) return;
+  if (atWork(view.state) || view.shelling) return toast("请先结束当前任务，再切换命令权限。");
+  choosingPermissions = true;
+  try {
+    if (!(await ensureSession())) return;
+    const id = view.session;
+    const result = await api(at("permissions"), { mode });
+    if (id === view.session) {
+      setState(result.state);
+      toast("命令权限已切换为“" + commandModes.find(m => m.value === mode).label + "”");
+    }
+  } catch (err) {
+    toast(err.message || "无法更改命令权限。");
+  } finally {
+    choosingPermissions = false;
+  }
+}
+
 function drawModel() {
+  drawPermissions();
   const from = view.state || (view.overview && view.overview.ready ? view.overview : {});
   const chip = $("model");
   // what was chosen while the model works shows as what the next message gets
@@ -4296,8 +4364,8 @@ async function createSession() {
     const folder = el("div", "trust-folder");
     folder.title = err.project;
     folder.append(icon("folder"), el("span", "", short(err.project)));
-    about.append(folder, el("p", "", "Either way, commands run with your permissions: Freehand has no sandbox. "
-      + "Use a container for code you do not trust."));
+    about.append(folder, el("p", "", "命令按当前权限设置执行，完全访问允许读写项目外文件。"
+      + "不信任的项目请使用虚拟机。"));
     const trusted = await choose("Do you trust the files in this folder?", about, [
       { value: true, label: "Yes, I trust this folder", detail: "Its AGENTS.md and project skills are loaded" },
       { value: false, label: "No", detail: "Its AGENTS.md and project skills are left out" }]);
@@ -4963,6 +5031,7 @@ const runShell = async (text) => {
 // What typing "/" offers. Each does its thing here, in the page; nothing of it goes to the model.
 const COMMANDS = [
   ["/new", "start a new session in this folder", () => clearSession()],
+  ["/permissions", "命令权限 · 询问我、替我决定、完全访问", () => pickPermissions()],
   ["/model", "switch the model", () => pickModelAndEffort()],
   ["/effort", "reasoning effort", () => pickEffort($("model"))],
   ["/diff", "what the files changed since your last message", () => showChanges()],
@@ -6861,6 +6930,7 @@ $("service").addEventListener("click", () => openSettings("usage"));
 for (const kind of ["mouseenter", "focus"]) {
   $("service").addEventListener(kind, () => drawService(serviceLimits.name || "", true));
 }
+$("permissions").addEventListener("click", pickPermissions);
 $("model").addEventListener("click", () => pickModelAndEffort());
 $("drawer-close").addEventListener("click", closeDrawer);
 $("latest").addEventListener("click", () => {

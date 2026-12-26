@@ -1,0 +1,82 @@
+name: Freehand permissions for Mac
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create a draft release after verification
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'Meowooh/FreeHand' && github.ref == 'refs/heads/permissions'
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Test permissions
+        run: |
+          test "$(uname -m)" = arm64
+          uv sync --locked --extra dev --python 3.12
+          uv run --no-sync pyflakes src tests .github/scripts
+          uv run --no-sync pytest -q tests/test_permissions.py
+          node --test tests/desktop_permissions.js
+      - name: Package Apple Silicon desktop and CLI
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm ci
+          npm run test:build-deps
+          npm run test:updates
+          python3 ../.github/scripts/npm_audit.py
+          npm run bundle:cli
+          npx --no-install electron-builder --mac dir --arm64 --publish never \
+            --config.electronDist="$PWD/node_modules/electron/dist" \
+            --config.mac.identity=- --config.mac.notarize=false --config.mac.hardenedRuntime=false
+      - name: Verify and archive
+        run: |
+          app=desktop/dist/mac-arm64/Freehand.app
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/Resources/freehand/freehand" --help | grep -F -- --auto-review
+          ditto -c -k --sequesterRsrc --keepParent "$app" Freehand-mac-arm64.zip
+          shasum -a 256 Freehand-mac-arm64.zip > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Freehand-mac-arm64
+          path: |
+            Freehand-mac-arm64.zip
+            SHA256SUMS
+          if-no-files-found: error
+
+  draft:
+    needs: package
+    if: inputs.draft && github.repository == 'Meowooh/FreeHand' && github.ref == 'refs/heads/permissions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Freehand-mac-arm64
+      - name: Create draft on the fork only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "permissions-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Freehand permissions for Mac · build $GITHUB_RUN_NUMBER" \
+            --notes "Unofficial Apple Silicon build. Ad-hoc signed. See PERMISSIONS.md for setup and limitations." \
+            Freehand-mac-arm64.zip SHA256SUMS

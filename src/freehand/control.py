@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import threading
+import subprocess
 import time
 import uuid
 from collections import deque
@@ -299,6 +300,7 @@ class Controller:
         self.questions = questions.Questions(self.lock, self.questions_changed, self.send)
         if user_input:
             self.agent.user_input = self.questions
+        self.agent.guard_root = Path(cwd).resolve(strict=True)
         self.agent.log_to_stderr = False
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
@@ -441,6 +443,7 @@ class Controller:
         with self.lock:
             queued, waiting = list(self.queued), list(self.waiting)
         return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
+                "permission_mode": self.agent.permission_mode,
                 "project": session.project_path(info), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
                 "elsewhere": bool(self.elsewhere and not self.busy),
@@ -1028,6 +1031,33 @@ class Controller:
         if snap is not None:
             snap.wait()
 
+    def change_permissions(self, mode: str) -> None:
+        from freehand.runtime import permissions
+        if not isinstance(mode, str) or mode not in permissions.LABELS:
+            raise ControlError("无效的权限选项。")
+
+        def check():
+            if self.busy or self.shell_proc is not None or self.elsewhere or self.closed:
+                raise ControlError("请先结束当前任务，再切换命令权限。")
+            return self.agent.permission_mode, self.asked_at
+
+        with self.lock:
+            prior = check()
+            if prior[0] == mode:
+                return
+        # Only a fresh local confirmation may elevate a live chat. Do not hold the
+        # controller lock while waiting for the user or accept a stale response.
+        if mode == "full" and not permissions.confirm_full(self.cwd):
+            raise ControlError("已取消完全访问，原有权限保持不变。")
+        with self.lock:
+            if check() != prior:
+                raise ControlError("会话状态已变化，请重新选择权限。")
+            try:
+                self.agent.set_permission_mode(mode)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                raise ControlError(f"权限未变更。{exc}") from exc
+            self.emit({"type": "permissions", "mode": mode})
+
     def idle(self) -> None:
         if self.busy:
             raise ControlError("This waits until the model is done.")
@@ -1056,7 +1086,7 @@ class Controller:
         try:
             self.emit({"type": "shell_start", "command": command})
             rc, output = inputs.run_shell(command, self.cwd, int(self.agent.cfg.get("tool_output_max_chars") or 40000),
-                                          started=started)
+                                          started=started, permission_mode=self.agent.permission_mode)
         finally:
             with self.lock:
                 self.shell_proc = self.shell_cancel = None

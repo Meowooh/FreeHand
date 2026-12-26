@@ -38,7 +38,7 @@ from freehand import (__version__, attachments, connections, export, mcp, modeli
                       usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
-from freehand.runtime import auth, osutil, providers
+from freehand.runtime import auth, osutil, permissions, providers
 from freehand.runtime.agent import plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -250,10 +250,21 @@ class Hub:
         self._signin_lock = threading.Lock()
         self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
         self.build = ""                              # set by a background server (daemon.py), for its client
+        self.desktop_id = ""
+        self.permission_lock = threading.Lock()
         self.active = time.time()                    # the last request: a background server ends once idle
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
+        permissions.watch_review(self.review_paused)
+
+    def review_paused(self) -> None:
+        # Shell commands and other open chats may have no subsequent turn_end.
+        with self.lock:
+            chats = list(self.controllers.values())
+        for chat in chats:
+            if chat.agent.permission_mode == "ask":
+                chat.emit({"type": "permissions", "mode": "ask"})
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
         """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token.
@@ -284,7 +295,26 @@ class Hub:
 
     def busy(self) -> bool:
         with self.lock:
-            return any(c.busy for c in self.controllers.values())
+            return any(c.busy or c.shell_proc is not None for c in self.controllers.values())
+
+    def resume_desktop(self, code: str) -> None:
+        from freehand.runtime import srt_policy
+        if (not self.desktop_id or self.desktop_id != code or not srt_policy.active()
+                or permissions.default_mode() == "full" or not self.permission_lock.acquire(blocking=False)):
+            raise ApiError(409, "This service is not available for handoff.")
+        try:
+            with self.lock:
+                chats = list(self.controllers.values())
+            # A live unrestricted turn keeps its original authorisation until
+            # it ends. Revoke idle grants before returning control to a new UI.
+            for chat in chats:
+                if chat.agent.permission_mode == "full" and (chat.busy or chat.shell_proc is not None):
+                    raise ApiError(409, "An unrestricted task is still running.")
+            for chat in chats:
+                if chat.agent.permission_mode == "full":
+                    chat.change_permissions("ask")
+        finally:
+            self.permission_lock.release()
 
     def idle_for(self) -> float:
         """How long nothing has run and no page has been open (0 while either)."""
@@ -494,6 +524,7 @@ class Hub:
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
         return {"version": __version__, "message_modes": ["steer", "queue"],
+                "permission_mode": permissions.default_mode(),
                 "cwd": str(cwd) if cwd else None, "no_project": no_project,
                 "home": str(Path.home()), "sessions": rows,
                 "image_input_max": attachments.INPUT_MAX, "image_max_bytes": attachments.budget(fresh),
@@ -897,6 +928,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.own_host():
             self.reply(403, b"Not this server's host.\n", "text/plain; charset=utf-8")
             return
+        if url.path == "/api/desktop-proof":
+            challenge = query.get("challenge", "")
+            if not re.fullmatch("[0-9a-f]{32}", challenge):
+                self.reply(400, b"", "text/plain")
+                return
+            proof = hmac.digest(self.hub.token.encode(), challenge.encode(), "sha256").hex()
+            self.reply(200, proof.encode(), "text/plain")
+            return
         if url.path.startswith("/api/model-icons/") and url.path.endswith(".svg"):
             body = modelicons.svg(url.path[len("/api/model-icons/"):-4])
             if body is None:
@@ -1225,9 +1264,12 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "shutdown"]:             # a background server being replaced by a newer build
             if hub.on_shutdown is None:
                 raise ApiError(404, "Not found.")
-            if hub.busy():
+            if hub.busy() or hub.workbench.terminals_running():
                 raise ApiError(409, "Something is running here.")
             hub.on_shutdown()
+            return {"ok": True}
+        if parts == ["api", "desktop-resume"]:
+            hub.resume_desktop(str(data.get("desktop", "")))
             return {"ok": True}
         if parts == ["api", "trust"]:
             folder = hub.folder(data.get("cwd"))
@@ -1383,6 +1425,10 @@ class Handler(BaseHTTPRequestHandler):
                 return {"state": c.state()}
             if action == "suggestion":
                 return c.suggest(str(data.get("turn") or ""), cancel=data.get("cancel") is True)
+            if action == "permissions":
+                with hub.permission_lock:
+                    c.change_permissions(data.get("mode"))
+                return {"state": c.state()}
             if action == "config":
                 c.configure(str(data.get("key")), data.get("value"), data.get("connection"))
                 return {"state": c.state()}

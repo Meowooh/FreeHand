@@ -114,9 +114,11 @@ def windows_test_runner(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
+def isolated_home(tmp_path_factory, monkeypatch):
     """Never read or write the real ~/.freehand (a real sign-in must not reach the fake servers)."""
-    home = tmp_path / "freehand-home"
+    # A test project may be tmp_path itself. The sandbox must never be
+    # asked to grant that project access to the private test profile.
+    home = tmp_path_factory.mktemp("state") / "freehand-home"
     monkeypatch.setenv("FREEHAND_HOME", str(home))
     monkeypatch.delenv("FREEHAND_AUTH_BASE", raising=False)
     for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):

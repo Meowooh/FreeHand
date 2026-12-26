@@ -1,0 +1,36 @@
+[package]
+name = "freehand-desktop"
+version = "0.1.6"
+edition = "2021"
+publish = false
+description = "Freehand for macOS with project-scoped command permissions"
+
+[features]
+smoke = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.1", features = ["dynamic-acl", "custom-protocol"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+rfd = { version = "0.17", default-features = false }
+hmac = "0.13"
+sha2 = "0.11"
+httparse = "1"
+base64 = "0.22"
+mime_guess = "2"
+tempfile = "3"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", features = ["NSEvent"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 8

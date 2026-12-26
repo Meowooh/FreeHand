@@ -667,6 +667,11 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 #composer .bar .chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: block;
                        border-color: transparent; background: none; color: var(--muted); }
 #composer .bar .chip:hover { background: var(--hover); color: var(--ink); }
+#composer .bar #permissions { display: inline-flex; align-items: center; flex: none; gap: 4px; white-space: nowrap;
+  padding-inline: 6px; color: var(--ink); }
+#composer .bar #permissions[hidden] { display: none; }
+#composer .bar #permissions[data-mode="full"] { color: var(--red); }
+#permissions .i { width: 14px; height: 14px; }
 #composer .bar #model { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); max-width: 78%; }
 #composer .bar #model :is(.name, .source) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #composer .bar #model .source { color: var(--muted); font-size: var(--text-s); }
@@ -727,6 +732,14 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop button:hover { background: var(--hover); }
 .pop [role="menuitem"]:focus-visible { outline: none; background: var(--press); }
 .pop button.danger { color: var(--red); }
+#composer .bar #permissions[aria-expanded="true"] { background: var(--press); }
+.pop.permissions-menu { width: min(232px, calc(100vw - 16px)); }
+.permissions-menu button { padding-block: 8px; }
+.permissions-menu button:focus-visible { background: var(--press); outline: none; }
+.permission-option { display: grid; gap: 3px; flex: 1; }
+.permission-option .menu-label { display: flex; align-items: center; justify-content: space-between; font-weight: 550; }
+.permission-option .i { width: 16px; height: 16px; }
+.permission-note { font-size: 12px; line-height: 1.5; color: var(--muted); }
 .pop hr { border: 0; border-top: 1px solid var(--hair); margin: 4px 6px; }
 .pop .sub { font-size: var(--text-s); color: var(--faint); padding: 4px 10px 2px; }
 /* Keep branch search and actions in reach while the full local branch list scrolls. */

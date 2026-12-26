@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from freehand.runtime import permissions
 from rich import box
 from rich._loop import loop_first
 from rich.console import COLOR_SYSTEMS, Console, Group
@@ -69,6 +70,7 @@ COMMAND_GROUPS = [
         "/quit": "leave (Ctrl-D also works)",
     }),
     ("Model", {
+        "/permissions": "命令权限 · 询问我、替我决定、完全访问",
         "/model": "switch the model",
         "/effort": "reasoning effort, among those the model takes",
         "/usage": "this session's tokens and cost (and your ChatGPT plan's page)",
@@ -1527,7 +1529,7 @@ class Interactive:
 
     def footer_parts(self) -> tuple[str, float | None, str]:
         head, tail = footer_parts(self.agent)
-        return head, self.context_level(), tail
+        return f"{permissions.LABELS[self.agent.permission_mode]} · {head}", self.context_level(), tail
 
     def status_payload(self) -> dict[str, Any]:
         """What the status-line command gets on stdin: what the session already knows about itself (issue #697)."""
@@ -1937,14 +1939,15 @@ class Interactive:
         procs: list[Any] = []
         try:
             if self.prompt is None:                       # no screen to keep alive (a test, a pipe)
-                rc, output = inputs.run_shell(command, self.cwd, limit)
+                rc, output = inputs.run_shell(command, self.cwd, limit, permission_mode=self.agent.permission_mode)
             else:
                 # in a thread, with a line saying it runs: the screen froze, and Esc could not stop it
                 # (it has no keyboard: an editor or a password prompt waits until Esc)
                 chunks: list[bytes] = []
                 done, got = self.wait(f"Running {command.splitlines()[0][:48]}",
                                       lambda: inputs.run_shell(command, self.cwd, limit, started=procs.append,
-                                                               output=chunks),
+                                                               output=chunks,
+                                                               permission_mode=self.agent.permission_mode),
                                       tail=lambda: inputs.shown_so_far(chunks))
                 if not done:
                     if procs:
@@ -2506,6 +2509,7 @@ class Interactive:
         skills = len(session.skills(self.cwd, cfg.get("project_instructions", True) is not False))
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "
                                f"{skills} skill{'s' * (skills != 1)} (/skills)")
+        grid.add_row("权限", permissions.LABELS[self.agent.permission_mode] + " · /permissions")
         grid.add_row("Session", short_path(self.dir))
         self.renderer.info(grid)
 
@@ -2547,6 +2551,26 @@ class Interactive:
             self.help()
         elif cmd in ("/add-dir", "/remove-dir"):
             self.additional_directory(arg, remove=cmd == "/remove-dir")
+        elif cmd == "/permissions":
+            modes = list(permissions.LABELS)
+            current = self.agent.permission_mode
+            pick = self.select("命令权限", permissions.ROWS, initial=modes.index(current),
+                               subtitle="仅当前会话 · Esc 取消", filterable=False)
+            if pick is not None and modes[pick] != current:
+                mode = modes[pick]
+                if mode == "full":
+                    confirm = self.select("切换到完全访问？",
+                                          [("取消", "保留当前权限"), ("开启完全访问", "关闭命令沙箱与审批")],
+                                          subtitle="模型和 ! 命令将能以你的权限联网、读取和删除项目外文件。",
+                                          initial=0, filterable=False)
+                    if confirm != 1:
+                        return None
+                try:
+                    self.agent.set_permission_mode(mode)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    self.say(f"权限未变更。{exc}", "err")
+                    return None
+                self.say("本会话命令权限 · " + permissions.LABELS[mode], "warn" if mode == "full" else "dim")
         elif cmd == "/model":
             if not arg:
                 models = self.models()

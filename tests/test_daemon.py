@@ -4,8 +4,12 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import secrets
+import sys
+import threading
 import time
 import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock
 
 import pytest
@@ -33,20 +37,20 @@ def test_a_background_server_is_started_reused_and_replaced_by_a_newer_build(
         return result
 
     monkeypatch.setattr(daemon, "_call", call)
-    monkeypatch.setenv("FREEHAND_WEB_BUILD", "build-a")
+    monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "build-a")
+    build_a = daemon.build_id()
     first = daemon.ensure(tmp_path)
     state = daemon.read_state()
     try:
-        assert first["reused"] is False and state["build"] == "build-a"
-        if os.name != "nt":            # there it is private through the user profile's access list, not a mode
-            if os.name != "nt":  # no mode bits on Windows: the profile directory keeps it private
-                assert oct(daemon.state_path().stat().st_mode)[-3:] == "600"       # it holds the token
+        assert first["reused"] is False and state["build"] == build_a
+        if os.name != "nt":
+            assert oct(daemon.state_path().stat().st_mode)[-3:] == "600"           # it holds the token
         assert daemon.ensure(tmp_path) == {**first, "reused": True}             # the app opened again: same server
         assert daemon.ping(state)["busy"] is False
-        monkeypatch.setenv("FREEHAND_WEB_BUILD", "build-b")                     # an update, while it is idle
+        monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "build-b")
         second = daemon.ensure(tmp_path)
         assert second["reused"] is False and second["url"] != first["url"]
-        assert daemon.ping(state) is None and daemon.read_state()["build"] == "build-b"
+        assert daemon.ping(state) is None and daemon.read_state()["build"] == daemon.build_id() != build_a
     finally:
         stop(daemon.read_state() or {})
 
@@ -148,10 +152,11 @@ def test_busy_windows_state_is_rechecked_before_removal(tmp_path, monkeypatch):
 
 def test_windows_startup_waits_for_readable_state_without_launching_twice(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon.osutil, 'WINDOWS', True)
-    monkeypatch.setenv('FREEHAND_WEB_BUILD', 'new')
+    monkeypatch.setattr(daemon, 'build_id', lambda code: 'new')
     state = {'url': 'http://127.0.0.1/', 'build': 'new'}
     read = Mock(side_effect=[None, PermissionError(13, 'in use'), state])
     launch = Mock()
+    launch.return_value.poll.return_value = None
     monkeypatch.setattr(daemon, 'read_state', read)
     monkeypatch.setattr(daemon.osutil, 'popen_detached', launch)
     monkeypatch.setattr(daemon, 'ping', lambda state: {'build': 'new'})
@@ -163,6 +168,7 @@ def test_access_denied_on_initial_state_check_never_launches_a_second_server(tmp
     monkeypatch.setattr(daemon.osutil, 'WINDOWS', True)
     monkeypatch.setattr(daemon, 'read_state', Mock(side_effect=PermissionError(13, 'in use')))
     launch = Mock()
+    launch.return_value.poll.return_value = None
     monkeypatch.setattr(daemon.osutil, 'popen_detached', launch)
     with pytest.raises(PermissionError):
         daemon.ensure(tmp_path)
@@ -172,7 +178,7 @@ def test_access_denied_on_initial_state_check_never_launches_a_second_server(tmp
 @pytest.mark.parametrize('windows', [False, True])
 def test_persistent_startup_denial_is_reported_not_treated_as_missing(tmp_path, monkeypatch, windows):
     monkeypatch.setattr(daemon.osutil, 'WINDOWS', windows)
-    monkeypatch.setenv('FREEHAND_WEB_BUILD', 'new')
+    monkeypatch.setattr(daemon, 'build_id', lambda code: 'new')
     monkeypatch.setattr(daemon, 'START_TIMEOUT_S', 0.25)
     clock = Mock()
     clock.monotonic.side_effect = [0, 0, 0, 0.2, 0.2]
@@ -180,8 +186,69 @@ def test_persistent_startup_denial_is_reported_not_treated_as_missing(tmp_path, 
     read = Mock(side_effect=[None, PermissionError(13, 'in use'), PermissionError(13, 'in use')])
     monkeypatch.setattr(daemon, 'read_state', read)
     launch = Mock()
+    launch.return_value.poll.return_value = None
     monkeypatch.setattr(daemon.osutil, 'popen_detached', launch)
     with pytest.raises(PermissionError):
         daemon.ensure(tmp_path)
     assert read.call_count == (3 if windows else 2)
     launch.assert_called_once()
+
+
+@pytest.mark.parametrize("address", [
+    "http://localhost:1275/", "https://127.0.0.1:444/", "http://127.0.0.1:99999/",
+    "http://127.0.0.1:444@elsewhere.invalid/", "http://127.0.0.1:444/different/",
+])
+def test_state_requires_exact_private_loopback_address(address):
+    path = daemon.state_path()
+    secret = secrets.token_urlsafe(24)
+    path.write_text(json.dumps(dict(url=address + "?token=" + secret, token=secret)))
+    path.chmod(0o600)
+    assert daemon.read_state() is None
+
+
+def test_a_reused_port_never_gets_local_credentials():
+    received = []
+
+    class Stranger(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append((self.path.split("?")[0], self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", "/not-freehand")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Stranger) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            secret = secrets.token_urlsafe(24)
+            url = f"http://127.0.0.1:{server.server_port}/?token={secret}"
+            assert daemon.ping(dict(url=url, token=secret)) is None
+            assert received == [("/api/desktop-proof", None)]
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the desktop guard runs on macOS")
+def test_fresh_tauri_launch_can_recover_a_running_sandbox_terminal(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "tauri-first")
+    daemon.ensure(tmp_path)
+    state = daemon.read_state()
+    try:
+        daemon._call(state, "/api/trust", {"cwd": str(tmp_path), "trusted": True})
+        chat = daemon._call(state, "/api/sessions", {"cwd": str(tmp_path)})["id"]
+        body = {"session": chat, "action": "start"}
+        terminal = daemon._call(state, "/api/workbench/terminal", body)["id"]
+        assert daemon.ping(state)["busy"]
+        monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "tauri-second")
+        result = daemon.ensure(tmp_path)
+        assert result["reused"] and not result["stale"]
+        assert daemon.read_state()["pid"] == state["pid"]
+        monkeypatch.setenv("FREEHAND_GUARD_INSTANCE", "unrelated")
+        assert daemon.ensure(tmp_path)["stale"]
+        daemon._call(state, "/api/workbench/terminal", {**body, "id": terminal, "action": "close"})
+    finally:
+        stop(state)

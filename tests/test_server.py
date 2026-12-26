@@ -79,6 +79,52 @@ def client(tmp_path):
     c.close()
 
 
+def test_background_restart_preserves_active_terminals(client, monkeypatch):
+    client.hub.on_shutdown = lambda: pytest.fail("must not interrupt a live terminal")
+    monkeypatch.setattr(client.hub.workbench, "terminals_running", lambda: True)
+    assert client.request("/api/shutdown", {})[0] == 409
+
+
+def test_desktop_proof_is_separate_from_api_authorization(client):
+    import hmac
+    import secrets
+    challenge = secrets.token_hex(16)
+    with urllib.request.urlopen(client.base + "/api/desktop-proof?challenge=" + challenge) as proof:
+        value = proof.read().decode()
+    assert hmac.compare_digest(value, hmac.digest(client.hub.token.encode(), challenge.encode(), "sha256").hex())
+    assert client.request("/api/ping", headers={"Authorization": "Bearer " + value}, token=False)[0] == 403
+    assert client.request("/api/desktop-proof?challenge=bad", token=False)[0] == 400
+
+
+def test_desktop_handoff_revokes_only_idle_full_access(client, monkeypatch):
+    from freehand.runtime import permissions, srt_policy
+    hub = client.hub
+    hub.desktop_id = "installation"
+    endpoint = "/api/desktop-resume"
+    data = {"desktop": "installation"}
+    monkeypatch.setattr(srt_policy, "active", lambda: True)
+    with permissions.launch("auto", lambda: None):
+        chat = hub.create(None)
+        chat.agent.set_permission_mode("full")  # no tool is run
+        assert client.request(endpoint, {"desktop": "other"})[0] == 409
+        with hub.permission_lock:
+            assert client.request(endpoint, data)[0] == 409
+        chat.busy = True
+        assert client.request(endpoint, data)[0] == 409
+        chat.busy, chat.shell_proc = False, []
+        assert client.request(endpoint, data)[0] == 409
+        assert client.request("/api/ping")[1]["busy"]
+        chat.shell_proc = None
+        assert chat.agent.permission_mode == "full"
+        assert client.request(endpoint, data)[0] == 200
+        assert chat.agent.permission_mode == "ask"
+        monkeypatch.setattr(srt_policy, "active", lambda: False)
+        assert client.request(endpoint, data)[0] == 409
+    with permissions.launch("full", lambda: None):
+        monkeypatch.setattr(srt_policy, "active", lambda: True)
+        assert client.request(endpoint, data)[0] == 409
+
+
 @pytest.fixture()
 def project(tmp_path):
     """A folder of its own to work in, so what a turn changes is only what the test made it change."""

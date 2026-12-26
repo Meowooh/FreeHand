@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+<title>Freehand</title>
+<style>
+  body { margin:0; height:100vh; display:grid; place-items:center; text-align:center; user-select:none;
+    font:14px/1.65 -apple-system, BlinkMacSystemFont, sans-serif }
+  main { width:min(86%, 420px) }
+  h1 { margin:10px 0 4px; font-size:19px; font-weight:600 }
+  #message { opacity:.72; margin:0 auto 18px; text-wrap:balance }
+  button { font:inherit; padding:4px 18px; margin:0 4px; border:0; border-radius:8px; cursor:pointer }
+  #retry { background:CanvasText; color:Canvas }
+  img { border-radius:16px }
+</style>
+<main>
+  <img src="build/icon.png" width="58" height="58" alt="">
+  <h1 id="title">Freehand</h1>
+  <p id="message" role="status">正在连接本地服务…</p>
+  <div hidden id="actions"><button id="exit">退出</button><button id="retry">重试</button></div>
+</main>
+</html>
