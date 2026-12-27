@@ -220,6 +220,18 @@
     "Working in another Freehand window or terminal: followed here as it goes": "正在另一个 Freehand 窗口或终端中工作：这里同步显示",
     "Stopping…": "正在停止…",
     "Working": "工作中",
+    "Reviewing approval request": "正在审核权限请求",
+    "Would you like to run the following command?": "要运行以下命令吗？",
+    "Reason": "原因",
+    "Permission rule": "权限规则",
+    "Yes, proceed": "是，继续执行",
+    "Yes, just this once": "是，仅此一次",
+    "Yes, and allow this host for this conversation": "是，本次对话允许访问该主机",
+    "Yes, and allow this host in the future": "是，此项目以后都允许访问该主机",
+    "Yes, and allow this command prefix for this session": "是，本次对话允许执行以下前缀的命令",
+    "Yes, and don't ask again for commands that start with": "是，此项目不再询问以这个前缀开头的命令",
+    "No, continue without running it": "否，跳过并继续",
+    "Press enter to confirm or esc to cancel": "按 Enter 确认，按 Esc 取消",
     "Worked": "已完成",
     "Back to latest ↓": "回到最新 ↓",
     "What should the model do?": "希望模型做些什么？",
@@ -267,6 +279,8 @@
   // strings with a number or a name in them
   const patterns = [
     [/^(\d+) of (\d+)$/, "$1 / $2"],
+    [/^Reviewing (\d+) approval requests$/, "正在审核 $1 个权限请求"],
+    [/^Do you want to approve network access to "(.+)"\?$/, "允许访问“$1”吗？"],
     [new RegExp("^(?:The files could not be restored: )?Cannot restore files: nested Git repository at "
       + "([\\s\\S]+)\\. The checkpoint does not contain its files or history\\. "
       + "No files were changed; checkpoints were kept\\. "

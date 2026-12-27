@@ -4252,6 +4252,7 @@ name = "freehand-codex-sandbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codex-analytics",
  "codex-context-fragments",
  "codex-execpolicy-rules",
  "codex-features",
@@ -4268,6 +4269,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

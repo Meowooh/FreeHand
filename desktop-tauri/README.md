@@ -66,6 +66,9 @@ WebKit 集成测试用模拟存储代替登录钥匙串。正式包优先使用 
 sandbox/build.py 校验 Codex 源码归档的 SHA-256，按 sandbox/Cargo.lock 在 FH_WORK 下构建。
 应用只携带编译好的 freehand-codex-sandbox。组件使用 macOS Seatbelt，网络策略由同一权限配置决定。
 上游 Guardian 的提示、策略、上下文、返回解析和工具描述在构建时链接或从固定源文件直接引入。
+当前对话的审批通过匿名管道调用同一个组件的 `--reviewer`，由上游 ReviewerPool 管理复用与分支。
+登录凭据和网络连接留在 Freehand 主进程。Web UI 复用原有任务状态行，状态内容由 Codex TUI 的
+`PendingGuardianReviewStatus` 生成。升级时同时检查 `sandbox/build.rs` 引用的状态结构和前缀规则。
 更新 Codex 时，先改源码提交及校验值，核对 build.rs 和 src/tools.rs 引用的上游路径及接口。
 在 FH_WORK/adapter 内重新解析锁文件并复制回 sandbox/Cargo.lock，最后运行以上整套验证。
 

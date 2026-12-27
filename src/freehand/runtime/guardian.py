@@ -13,8 +13,12 @@ KEY_MODEL = "gpt-5.6-luna"
 
 
 def payload(facts, *, plan, auto_review=None):
-    catalog = codex_native.catalog()
     prompt = codex_native.invoke("review", {**facts, **(auto_review or {})})
+    return request(prompt, plan=plan)
+
+
+def request(prompt, *, plan):
+    catalog = codex_native.catalog()
     return {
         "model": PLAN_MODEL if plan else KEY_MODEL, "store": False, "stream": plan,
         "reasoning": {"effort": "low"}, "include": ["reasoning.encrypted_content"],
@@ -24,7 +28,7 @@ def payload(facts, *, plan, auto_review=None):
     }
 
 
-def assessment(response):
+def assessment(response, assess=None):
     if not isinstance(response, dict) or response.get("status") != "completed":
         raise ValueError("incomplete review")
     messages = [item for item in response["output"] if item.get("type") != "reasoning"]
@@ -36,12 +40,12 @@ def assessment(response):
     part, = messages[-1]["content"]
     if part.get("type") != "output_text" or not isinstance(part.get("text"), str):
         raise ValueError("invalid content")
-    return codex_native.invoke("assessment", part["text"])
+    return assess(part["text"]) if assess else codex_native.invoke("assessment", part["text"])
 
 
-def decide(response):
+def decide(response, assess=None):
     try:
-        result = assessment(response)
+        result = assessment(response, assess)
     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
         return False, "invalid response"
     if result["outcome"] == "allow":
@@ -50,9 +54,8 @@ def decide(response):
     return False, ("denied: " + why if why else "denied")
 
 
-def review(body, send, investigation, investigating=None):
-    # store=false requires replaying encrypted reasoning and tool results within
-    # this review only. Never insert them into the parent agent's conversation.
+def review(body, send, investigation, assess=None):
+    # Keep the encrypted replay log in the reviewer, never in the main chat.
     seen = set()
     while investigation.connected():
         if time.monotonic() >= investigation.deadline:
@@ -68,11 +71,9 @@ def review(body, send, investigation, investigating=None):
             raise ValueError("incomplete review")
         items, calls, _ = providers.Responses().digest(response)
         if not calls:
-            return decide(response)
+            return decide(response, assess)
         if any(item.get("type") not in ("reasoning", "message", "function_call") for item in items):
             raise ValueError("unexpected reviewer item")
-        if investigating and not seen:
-            investigating()
         body["input"].extend(items)
         for call in calls:
             call_id = call["call_id"]

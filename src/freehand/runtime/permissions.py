@@ -66,6 +66,11 @@ def prepare(mode):
         _reviewer.retry()
 
 
+def prewarm(selection, root):
+    if _reviewer is not None and root and selection.mode == "auto":
+        _reviewer.prewarm(selection, root)
+
+
 class Selection:
     """One choice in one chat. Invalidate it on a switch, even if the user later switches back."""
 
@@ -74,11 +79,13 @@ class Selection:
     def __init__(self, mode, previous=None, *, session_dir=None):
         self._mode = mode
         self._generation = review_generation()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.changed = False
         self.dialog = None
         self.session_dir = previous.session_dir if previous is not None else session_dir
         self.panel = previous.panel if previous is not None else None
+        self.pool = None
+        self.warming = None
         self.revision = 0
         self._full = previous._full if previous is not None else weakref.WeakSet()
         self.id = secrets.token_hex(16)
@@ -107,8 +114,15 @@ class Selection:
             self.cancel_approval()
             return replacement
 
+    def release_reviewer(self):
+        with self.lock:
+            self.revision += 1
+            pool, self.pool = self.pool, None
+        if pool is not None:
+            pool.close()
+
     def cancel_approval(self):
-        self.revision += 1
+        self.release_reviewer()
         if self.panel is not None:
             self.panel.cancel()
         if self.dialog is not None:

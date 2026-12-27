@@ -180,11 +180,14 @@ Source [openai/codex at rust-v0.180.0](https://github.com/openai/codex/tree/rust
 
 - The macOS helper links the unmodified Codex sandboxing, network proxy, shell command, execution policy,
   permissions prompt, Guardian context and Guardian reviewer crates at the revision above.
-- The helper compiles the original Guardian assessment parser and tool specifications from upstream source files.
-  The build adapts their host dependencies and extracts the prefix suggestion exclusions from Codex core.
+- The helper uses the upstream ReviewerPool, conversation cursor, assessment parser and tool specifications.
+  The build adapts their host dependencies, extracts the prefix suggestion exclusions from Codex core and
+  compiles the live review status types from `tui/src/chatwidget/status_state.rs` for Freehand's task status.
+  The Web UI adapts the numbered choices and default bindings from `tui/src/bottom_pane/approval_overlay.rs`
+  and `tui/src/keymap.rs` to Freehand's available session and project grants.
   The policy and template are included directly from the pinned prompts directory.
 - Freehand supplies the Python journal adapter, local permission controls, Responses transport, and a
-  read-only process host for the direct investigation tools. It does not bundle the Codex CLI or its UI.
+  read-only process host for the direct investigation tools. The app does not bundle a second CLI or terminal UI.
 - The full [Apache License](src/freehand/runtime/guardian_policy/LICENSE) and upstream
   [NOTICE](src/freehand/runtime/guardian_policy/NOTICE) are also packaged in
   `freehand/_internal/freehand/runtime/guardian_policy/` under the macOS app's Resources directory.

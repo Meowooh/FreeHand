@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -19,9 +20,9 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 if __package__:
-    from . import auth, codex_native, guardian, guardian_tools, permissions, providers
+    from . import auth, codex_native, guardian, guardian_session, guardian_tools, permissions, providers
 else:
-    import auth, codex_native, guardian, guardian_tools, permissions, providers
+    import auth, codex_native, guardian, guardian_session, guardian_tools, permissions, providers
 
 KEY_ENV = "FREEHAND_DECISIONS_API_KEY"
 KEYCHAIN = ["-s", "Freehand Guard Decisions", "-a", "freehand-srt"]
@@ -107,9 +108,13 @@ class PlanPolicy:
     def __init__(self):
         self.lock = threading.Lock()
         self.settings = None
+        self.owner = None
 
     def get(self, token):
         with self.lock:
+            owner = hashlib.sha256(token.encode()).digest()
+            if self.owner != owner:
+                self.owner, self.settings = owner, None
             if self.settings is None:
                 try:
                     catalog = auth.get_json(auth.RESOURCE + "/models", token, timeout=5)
@@ -124,14 +129,12 @@ class PlanPolicy:
             return self.settings
 
 
-def ask_api(key, body, *, deadline=None):
+def ask_api(token, body, *, deadline, thread):
     """Use Freehand's existing plan sign-in on the public Responses endpoint only."""
     plan = body["model"] == guardian.PLAN_MODEL
-    deadline = deadline or time.monotonic() + codex_native.catalog()["timeout"]
     try:
-        token = auth.Store().access_token(timeout=5) if plan else key
         headers = {"Content-Type": "application/json", "User-Agent": auth.USER_AGENT,
-                   "Authorization": "Bearer " + token}
+                   "Authorization": "Bearer " + token, "session_id": thread}
         if plan:
             headers["Accept"] = "text/event-stream"
         req = urllib.request.Request(auth.RESOURCE + "/responses", json.dumps(body).encode(), headers)
@@ -228,6 +231,20 @@ class Reviewer:
     def _sensitive(self, text):
         return _SENSITIVE.search(text) or (self.key and self.key in text)
 
+    def session(self, selection, root, revision):
+        token = auth.Store().access_token(timeout=5) if self.plan else self.key
+        identity = (Path(root).resolve(), self.plan, hashlib.sha256(token.encode()).digest())
+        with selection.lock:
+            if selection.changed or selection.revision != revision or selection.mode != "auto":
+                raise InterruptedError()
+            pool = selection.pool
+            if pool and (pool.identity != identity or not pool.retire.alive or pool.process.poll() is not None):
+                pool.close()
+                pool = None
+            if pool is None:
+                pool = selection.pool = guardian_session.Pool(identity)
+            return pool, token
+
     def review(self, context, request):
         if not self.plan and not self.key:
             return False, "review key unavailable"
@@ -242,19 +259,20 @@ class Reviewer:
             return False, "review capacity exceeded"
         connected = context.get("connected") or (lambda: True)
 
-        def send(body):
-            if self.transport:
-                return self.transport(self.key, body)
-            return ask_api(self.key, body, deadline=deadline)
-
         try:
             deadline = time.monotonic() + codex_native.catalog()["timeout"]
-            policy = self.policy.get(auth.Store().access_token(timeout=5)) if self.policy else None
-            body = guardian.payload(facts, plan=self.plan, auto_review=policy)
             with self._lock:
                 self.calls += 1
             with guardian_tools.Investigation(facts["cwd"], deadline, connected, self._sensitive) as tools:
-                allowed, reason = guardian.review(body, send, tools, context.get("investigating"))
+                if self.transport:
+                    body = guardian.payload(facts, plan=self.plan)
+                    allowed, reason = guardian.review(body, lambda data: self.transport(self.key, data), tools)
+                else:
+                    selection = context.get("selection") or permissions.Selection("auto")
+                    pool, token = self.session(selection, facts["cwd"], context.get("revision", 0))
+                    policy = self.policy.get(token) if self.policy else None
+                    with pool.turn(facts, policy, self.plan, token, deadline, connected) as turn:
+                        allowed, reason = guardian.review(turn.body, turn.send, tools, turn.assess)
             if reason.startswith("denied:") and self._sensitive(reason):
                 reason = "denied"
             return allowed, reason
@@ -305,6 +323,36 @@ class OnDemandReviewer:
             if self.paused:
                 self._reviewer = None
                 self.paused = False
+
+    def prewarm(self, selection, root):
+        with selection.lock:
+            revision = selection.revision
+            if selection.pool or selection.warming == revision or selection.changed:
+                return
+            selection.warming = revision
+
+        def warm():
+            try:
+                # Never consult the Keychain, run a model or pause reviews for a speculative warmup.
+                if not use_plan():
+                    return
+                with self._lock:
+                    if self.paused or selection.changed or selection.revision != revision:
+                        return
+                    if self._reviewer is None or not self._reviewer.plan:
+                        self._reviewer = Reviewer(None, plan=True)
+                    engine = self._reviewer
+                pool, token = engine.session(selection, root, revision)
+                pool.prewarm(token, engine.policy)
+            except Exception:
+                # The synchronous path still authenticates and checks the original request.
+                return
+            finally:
+                with selection.lock:
+                    if selection.warming == revision:
+                        selection.warming = None
+
+        threading.Thread(target=warm, name="guardian-prewarm", daemon=True).start()
 
     def review(self, context, request):
         if not context or not context.get("command"):
@@ -366,9 +414,9 @@ def adjudicate(reviewer, req, *, interactive):
                                      and context.get("revision", 0) == selection.revision)
 
     panel = selection.panel if selection is not None else None
-    with panel.reviewing(project) if panel is not None and context else nullcontext() as investigating:
+    with panel.reviewing(context, request) if panel is not None and context else nullcontext():
         if context:
-            context = {**context, "connected": connected, "investigating": investigating}
+            context = {**context, "connected": connected, "selection": selection}
         allowed, reason = reviewer.review(context, request)
     if selection is not None and (selection.changed or (context and context.get("revision", 0) != selection.revision)):
         return False, "permission mode changed"

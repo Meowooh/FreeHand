@@ -916,12 +916,14 @@ function toolDescription(args) {
 }
 
 function liveDescription() {
+  if (view.state?.approval?.kind === "review") return "";
   if (view.state?.questions?.some((q) => q.wait)) return "Waiting for your answer";
   return toolDescription(view.tool?.args) || view.workDescription;
 }
 
 function liveLabel() {
-  return view.state?.stopping ? "Stopping…" : liveDescription() || "Working";
+  if (view.state?.stopping) return "Stopping…";
+  return view.state?.approval?.header || liveDescription() || "Working";
 }
 
 function addTool(name, args) {
@@ -1028,6 +1030,7 @@ function foldRun(nodes, took, live = false) {
   if (failed && !live) head.append(el("span", "n", `${failed} failed`));
   if (stopped) head.append(el("span", "n", `${stopped} stopped`));
   if (live) head.append(el("span", "took", view.turnStart ? duration((Date.now() - view.turnStart) / 1000) : ""));
+  if (live) window.freehandApprovals.status(head, view.state);
   if (live) drawRetry();
   return box;
 }
@@ -1207,6 +1210,7 @@ function setWorking(on) {
 function tick() {
   const titles = log.querySelectorAll(".turn.live > summary > .shimmer");
   const title = titles[titles.length - 1];
+  if (title) window.freehandApprovals.status(title.parentElement, view.state);
   if (title && title.dataset.label !== liveLabel()) {
     title.dataset.label = liveLabel();
     title.classList.toggle("model-status", Boolean(liveDescription() && !view.state?.stopping));
@@ -1856,7 +1860,11 @@ function showEvent(ev) {
       add(el("div", "note", "Shared with the model: " + (ev.text.split("\n")[1] || ev.text.split("\n")[0])));
       break;
     case "approval":
-      if (!view.replaying && view.state) setState({ ...view.state, approval: ev.approval });
+      if (!view.replaying && view.state) {
+        view.state.approval = ev.approval;
+        window.freehandApprovals.render(ev.approval);
+        tick();
+      }
       break;
     case "approval_notice":
       if (!view.replaying) toast(ev.message);

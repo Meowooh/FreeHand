@@ -829,6 +829,7 @@ class Agent:
     def set_permission_mode(self, mode):
         # Only the human-facing CLI and desktop handlers change this transient field.
         self.command_permissions = self.command_permissions.switch(mode)
+        permissions.prewarm(self.command_permissions, self.guard_root or self.cfg.get("workdir"))
 
     @property
     def prompt(self):
@@ -1880,6 +1881,8 @@ class Agent:
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
         if resumed:
             self.repair_tool_pairs()
+        if self.command_permissions.panel is None:
+            permissions.prewarm(self.command_permissions, self.guard_root or self.cfg.get("workdir"))
         return resumed
 
     def run(self) -> int:
@@ -1960,6 +1963,7 @@ class Agent:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
+        permissions.prewarm(self.command_permissions, self.guard_root or self.cfg.get("workdir"))
         # A session can move between an interactive interface and a headless script.
         if self._interactive != interactive:
             self._interactive = interactive

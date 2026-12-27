@@ -12,7 +12,7 @@ import time
 import weakref
 
 from freehand import session
-from freehand.runtime import auth, codex_sandbox, decisions, guardian, permissions
+from freehand.runtime import auth, codex_native, codex_sandbox, decisions, guardian, permissions
 
 
 def review_messages(entries):
@@ -134,6 +134,7 @@ class Panel:
         self.lock = threading.Lock()
         self.pending = {}
         self.reviews = {}
+        self.review_status = None
         self.grants = set()
         self.command_grants = {}
 
@@ -164,35 +165,36 @@ class Panel:
     def current(self):
         with self.lock:
             item = next(iter(self.pending.values()), None)
-            return item["display"] if item else next(iter(self.reviews.values()), None)
+            if item or not self.reviews:
+                return item["display"] if item else None
+            if self.review_status is None:
+                try:
+                    self.review_status = codex_native.invoke("review-status", list(self.reviews.values()))
+                except (ValueError, RuntimeError):
+                    return None
+            return self.review_status
 
     @contextmanager
-    def reviewing(self, project):
-        # Progress never creates a prompt ID that can authorize a command.
+    def reviewing(self, context, request):
+        # PendingGuardianReviewStatus aggregates live actions. It has no approval ID.
         chat = self._chat()
         if chat is None or chat.closed:
-            yield None
+            yield
             return
-        root = session.project_path(session.info(chat.dir))
-        label = permissions.display_text(Path(root).name if root else str(project))
         ident = secrets.token_hex(16)
-        status = {"id": ident, "kind": "review", "project": label}
-
-        def investigating():
-            with self.lock:
-                if self.reviews.get(ident) is not status:
-                    return
-                self.reviews[ident] = {**status, "id": ident + "-tools", "investigating": True}
-            self._emit()
-
+        detail = context["command"]
+        if request["kind"] == "network":
+            detail = f"network access to {request['host']}:{request['port']}"
         with self.lock:
-            self.reviews[ident] = status
+            self.reviews[ident] = permissions.display_text(detail)
+            self.review_status = None
         try:
             self._emit()
-            yield investigating
+            yield
         finally:
             with self.lock:
                 self.reviews.pop(ident, None)
+                self.review_status = None
             self._emit()
 
     def _emit(self):
@@ -210,6 +212,7 @@ class Panel:
         with self.lock:
             reviewing = bool(self.reviews)
             self.reviews.clear()
+            self.review_status = None
             for item in self.pending.values():
                 item["answer"] = "deny"
                 item["ready"].set()

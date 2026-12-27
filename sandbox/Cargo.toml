@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+codex-analytics = { path = "../upstream/codex-rs/analytics" }
 codex-sandboxing = { path = "../upstream/codex-rs/sandboxing" }
 codex-network-proxy = { path = "../upstream/codex-rs/network-proxy" }
 codex-protocol = { path = "../upstream/codex-rs/protocol" }
@@ -22,6 +23,7 @@ codex-shell-command = { path = "../upstream/codex-rs/shell-command" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
 
 [profile.release]
 strip = true

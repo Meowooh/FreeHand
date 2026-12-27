@@ -751,6 +751,7 @@ class Hub:
             self.workbench.terminals.pop(terminal.id, None)
         c.emit({"type": "deleted"})                     # a page open on it elsewhere moves on, and says why
         c.closed = True
+        c.agent.command_permissions.cancel_approval()
         c.suggestions.cancel()
         with self.lock:
             self.controllers.pop(sid, None)
@@ -1171,6 +1172,8 @@ class Handler(BaseHTTPRequestHandler):
             c.listeners.append(inbox.put)
             hello_seq = c.seq
         try:
+            if not c.elsewhere and not c.closed:
+                permissions.prewarm(c.agent.command_permissions, c.agent.guard_root)
             pending: list[dict[str, Any]] = [
                 {"type": "hello", "resumed": missed is not None, "seq": hello_seq}, *(missed or []),
             ]
@@ -1212,6 +1215,7 @@ class Handler(BaseHTTPRequestHandler):
             with c.lock:
                 if inbox.put in c.listeners:
                     c.listeners.remove(inbox.put)
+                c.release_idle_reviewer()
 
     def _discard_refused_body(self) -> None:
         # Closing with pending input can reset the socket on Windows before the client receives the 403.
@@ -1462,6 +1466,7 @@ def make_server(cwd: Path, port: int = 0) -> tuple[ThreadingHTTPServer, Hub]:
     def close_workbench() -> None:
         for controller in list(hub.controllers.values()):
             controller.closed = True
+            controller.agent.command_permissions.cancel_approval()
             controller.suggestions.cancel()
         hub.workbench.close()
         hub.html_previews.close()

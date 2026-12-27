@@ -2,12 +2,13 @@
 //! Upstream source and license are identified in THIRD_PARTY_NOTICES.md.
 use anyhow::{Result, ensure};
 use codex_guardian_context::{
-    ContextProfile, GuardianRootMessage, SectionInput, TranscriptMode, default_registry,
-    render_verified_answer,
+    ContextProfile, GuardianRootMessage, SectionInput, TranscriptCursor, TranscriptMode,
+    default_registry, render_verified_answer,
 };
 use codex_guardian_reviewer::{
-    GuardianApprovalRequest, GuardianNetworkAccessTrigger, build_guardian_planned_action,
-    compose_guardian_prompt, guardian_output_contract_prompt, reviewer_instructions,
+    GuardianApprovalRequest, GuardianNetworkAccessTrigger, GuardianReviewResponse,
+    build_guardian_planned_action, compose_guardian_prompt, guardian_followup_review_reminder,
+    guardian_output_contract_prompt, reviewer_instructions,
 };
 use codex_protocol::TranscriptFormat;
 use codex_protocol::approvals::NetworkApprovalProtocol;
@@ -18,18 +19,32 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-// The upstream crate re-exports its result type but keeps the parser crate-private.
 #[allow(dead_code)]
-#[path = "../../upstream/codex-rs/ext/guardian-reviewer/src/assessment.rs"]
-mod assessment;
+mod footer {
+    include!(concat!(env!("OUT_DIR"), "/review_status.rs"));
+}
+
+pub fn status(details: Vec<String>) -> Result<Value> {
+    let mut pending = footer::PendingGuardianReviewStatus::default();
+    for (i, detail) in details.into_iter().enumerate() {
+        pending.start_or_update(i.to_string(), detail);
+    }
+    let status = pending
+        .status_indicator_state()
+        .ok_or_else(|| anyhow::anyhow!("missing action"))?;
+    Ok(
+        json!({"kind":"review","header":status.header,"details":status.details,
+              "details_max_lines":status.details_max_lines}),
+    )
+}
 
 const POLICY: &str = include_str!("../../upstream/codex-rs/prompts/templates/guardian/policy.md");
 const TEMPLATE: &str =
     include_str!("../../upstream/codex-rs/prompts/templates/guardian/policy_template.md");
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Input {
-    messages: Vec<(String, String)>,
+    pub messages: Vec<(String, String)>,
     cwd: PathBuf,
     command: String,
     #[serde(default)]
@@ -37,14 +52,20 @@ pub struct Input {
     additional_permissions: Option<AdditionalPermissionProfile>,
     justification: Option<String>,
     network: Option<Network>,
-    policy: Option<String>,
-    policy_template: Option<String>,
+    #[serde(flatten)]
+    pub config: Config,
     #[serde(default)]
-    omitted: bool,
+    pub omitted: bool,
     session_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
+pub struct Config {
+    policy: Option<String>,
+    policy_template: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
 struct Network {
     host: String,
     port: u16,
@@ -52,12 +73,25 @@ struct Network {
 }
 
 pub fn parse(text: &str) -> Result<Value> {
+    let response = GuardianReviewResponse::new(text.to_owned(), None);
     Ok(serde_json::to_value(
-        assessment::parse_guardian_assessment(text, None)?,
+        response
+            .assessment()
+            .map_err(|_| anyhow::anyhow!("invalid assessment"))?,
     )?)
 }
 
 pub fn prepare(input: Input) -> Result<Value> {
+    let parent = input.session_id.clone();
+    Ok(prepare_turn(input, None, false, &parent)?.0)
+}
+
+pub fn prepare_turn(
+    input: Input,
+    cursor: Option<TranscriptCursor>,
+    reminder: bool,
+    parent: &str,
+) -> Result<(Value, TranscriptCursor)> {
     let mut history: Vec<ResponseItem> = Vec::new();
     let mut answers = Vec::new();
     for (index, (role, text)) in input.messages.into_iter().enumerate() {
@@ -163,9 +197,11 @@ pub fn prepare(input: Input) -> Result<Value> {
     let prompt = compose_guardian_prompt(
         sections,
         &profile,
-        TranscriptMode::Full,
+        cursor.map_or(TranscriptMode::Full, |cursor| TranscriptMode::Delta {
+            cursor,
+        }),
         0,
-        &input.session_id,
+        parent,
         0,
     )?;
     let mut content = Vec::new();
@@ -180,19 +216,29 @@ pub fn prepare(input: Input) -> Result<Value> {
         content.push(json!({"type":"input_text","text":text}));
     }
     ensure!(!content.is_empty(), "missing approval evidence");
-    let config = input.policy.filter(|v| !v.trim().is_empty());
-    let template = input
+    let mut items = Vec::new();
+    if reminder {
+        items.push(json!({"type":"message","role":"developer","content":[
+            {"type":"input_text","text":guardian_followup_review_reminder(None)}]}));
+    }
+    items.push(json!({"type":"message","role":"user","content":content}));
+    Ok((
+        json!({"instructions":instructions(input.config),"input":items}),
+        prompt.transcript_cursor,
+    ))
+}
+
+pub fn instructions(config: Config) -> String {
+    let policy = config.policy.filter(|v| !v.trim().is_empty());
+    let template = config
         .policy_template
         .filter(|t| t.contains("{{ tenant_policy_config }}"));
-    let instructions = reviewer_instructions(
-        profile.transcript_format,
-        config.as_deref().unwrap_or(POLICY),
+    reviewer_instructions(
+        TranscriptFormat::Json,
+        policy.as_deref().unwrap_or(POLICY),
         None,
         template.as_deref().unwrap_or(TEMPLATE),
         &guardian_output_contract_prompt(None),
         None,
-    );
-    Ok(
-        json!({"instructions":instructions,"input":[{"type":"message","role":"user","content":content}]}),
     )
 }

@@ -835,6 +835,12 @@ class Controller:
         if stopped is not None:
             self.emit({**stopped, "state": state})
         self.emit({"type": "idle", "state": state, **({"problem": problem} if problem else {})})
+        self.release_idle_reviewer()
+
+    def release_idle_reviewer(self) -> None:
+        # The Hub retains inactive controllers. Only attached chats and their background work need live reviewers.
+        if not self.listeners and not self.busy and self.shell_proc is None:
+            self.agent.command_permissions.release_reviewer()
 
     def return_waiting(self) -> None:
         # Only withdraw browser steers. The inbox can also contain shared `!` output for the next call.
@@ -1093,6 +1099,7 @@ class Controller:
         finally:
             with self.lock:
                 self.shell_proc = self.shell_cancel = None
+                self.release_idle_reviewer()
         if box and inputs.stopped(box[0]):
             output += "\n[stopped]"
         if share:
@@ -1250,6 +1257,7 @@ class Controller:
                 self.agent.items = self.agent.items[:cut]
                 self.agent.save_transcript()
                 self.questions.clear()
+                self.agent.command_permissions.cancel_approval()
                 self.agent.journal("rewind", users=n)
                 self.agent.save_meta()
                 self.mine()

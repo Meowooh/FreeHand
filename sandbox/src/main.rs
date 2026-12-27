@@ -4,6 +4,7 @@
 mod guardian;
 mod policy;
 mod proxy;
+mod reviewer;
 mod tools;
 
 use anyhow::{Context, Result, ensure};
@@ -218,12 +219,17 @@ impl Job {
 
 async fn run() -> Result<i32> {
     let arg = std::env::args().nth(1).context("missing operation")?;
+    if arg == "--reviewer" {
+        reviewer::serve().await?;
+        return Ok(0);
+    }
     let input = std::io::stdin().lock();
     let result = match arg.as_str() {
         "--catalog" => tools::catalog()?,
         "--instructions" => policy::instructions(serde_json::from_reader(input)?)?,
         "--inspect" => serde_json::from_reader::<_, Invocation>(input)?.review(),
         "--review" => guardian::prepare(serde_json::from_reader(input)?)?,
+        "--review-status" => guardian::status(serde_json::from_reader(input)?)?,
         "--assessment" => guardian::parse(&serde_json::from_reader::<_, String>(input)?)?,
         _ => {
             drop(input);
