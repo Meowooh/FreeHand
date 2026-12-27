@@ -13,9 +13,9 @@ import unicodedata
 import weakref
 
 if __package__:
-    from . import osutil
+    from . import codex_native, codex_sandbox, osutil, shellenv
 else:
-    import osutil
+    import codex_native, codex_sandbox, osutil, shellenv
 
 LABELS = {"ask": "询问我", "auto": "替我决定", "full": "完全访问"}
 ROWS = [
@@ -57,6 +57,23 @@ def default_mode():
     if _default == "auto" and _reviewer is not None and _reviewer.interactive and _reviewer.paused:
         return "ask"
     return _default
+
+
+def backend_identity():
+    # An old desktop server may still have work in flight on a different plugin.
+    mode = default_mode()
+    plugins = {} if mode == "full" else {k: v.name for k, v in codex_native.selected().items()}
+    return json.dumps([mode, plugins], sort_keys=True).encode()
+
+
+def sandbox_active():
+    return codex_sandbox.active()
+
+
+def terminal_command(cwd):
+    if default_mode() == "full" and not sandbox_active():
+        return None
+    return codex_sandbox.command(cwd, "", terminal=True)
 
 
 def prepare(mode):
@@ -113,6 +130,33 @@ class Selection:
             self.changed = True
             self.cancel_approval()
             return replacement
+
+    def configure_bash(self, spec):
+        if self.mode == "full":
+            spec["description"] = spec["description"].replace(
+                "inside the Codex workspace-write sandbox", "as the current user without a sandbox")
+        elif sandbox_active():
+            spec["parameters"]["properties"].update(codex_native.catalog()["approval_parameters"])
+
+    def prompt(self, base, root):
+        # Grants and reviewer availability can change between model calls.
+        instructions = codex_sandbox.instructions(self, root)
+        return base + "\n" + instructions if instructions else base
+
+    def agent_command(self, cwd, command, output, *, task, args, bound, session, env_policy):
+        if self.mode != "full":
+            return codex_sandbox.command(cwd, command, output, task=task, args=args, bound=bound, selection=self)
+        if not cwd or (bound and Path(cwd).resolve(strict=True) != bound):
+            raise ValueError("会话项目与执行路径不一致")
+        env = shellenv.filter_env(dict(os.environ), env_policy)
+        env["FREEHAND_SESSION"] = str(session)
+        return original_bash(command, env)
+
+    def manual_command(self, cwd, command):
+        if self.mode == "full":
+            return original_bash(command)
+        return codex_sandbox.command(cwd, command, selection=self, manual=True,
+                                     task="Manual shell command requested directly by the user: " + command)
 
     def release_reviewer(self):
         with self.lock:

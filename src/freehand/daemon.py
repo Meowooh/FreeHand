@@ -38,7 +38,7 @@ def code_id() -> str:
     """What this installation's code is: changes with any file of the package, unlike the version number."""
     root = Path(__file__).resolve().parent
     h = hashlib.sha256()
-    h.update(permissions.default_mode().encode())
+    h.update(permissions.backend_identity())
     if getattr(sys, "frozen", False):
         with open(sys.executable, "rb") as binary:
             for block in iter(lambda: binary.read(1_000_000), b""):

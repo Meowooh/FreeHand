@@ -1,14 +1,24 @@
 //! Thin Freehand host for the pinned Codex macOS execution and Guardian libraries.
 //! Policy or sandbox failures propagate. Only an approved RequireEscalated
 //! request or an explicit allow rule covering all segments can bypass Seatbelt.
+mod context;
 mod guardian;
+mod investigation;
+#[allow(dead_code)]
+#[path = "../../upstream/codex-rs/core/src/shell.rs"]
+mod shell;
+
+// Only local, non-snapshot executions enter a Guardian investigation.
+mod shell_snapshot {
+    pub(crate) use std::convert::Infallible as ShellSnapshotFile;
+}
+use context as environment_selection;
 mod policy;
 mod proxy;
 mod reviewer;
 mod tools;
 
 use anyhow::{Context, Result, ensure};
-use codex_guardian_reviewer::reviewer_permission_profile;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::{AdditionalPermissionProfile, PermissionProfile, SandboxPermissions};
 use codex_protocol::permissions::{
@@ -70,40 +80,35 @@ struct Job {
     terminal: bool,
     #[serde(default)]
     reviewer: bool,
-    #[serde(default)]
-    tty: bool,
-    shell: Option<String>,
-    #[serde(default)]
-    login: bool,
+}
+
+fn workspace_profile(deny_read: &[PathBuf], network_access: bool) -> Result<PermissionProfile> {
+    // Keep Freehand's privileged transport and credential files out of both processes.
+    let mut fs = PermissionProfile::workspace_write().file_system_sandbox_policy();
+    for path in deny_read {
+        fs.entries.push(FileSystemSandboxEntry::new(
+            PathUri::from_host_native_path(path)?.into(),
+            FileSystemAccessMode::Deny,
+        ));
+    }
+    let network = if network_access {
+        NetworkSandboxPolicy::Enabled
+    } else {
+        NetworkSandboxPolicy::Restricted
+    };
+    Ok(PermissionProfile::from_runtime_permissions(&fs, network))
 }
 
 impl Job {
-    fn profile(&self) -> Result<PermissionProfile> {
-        // Keep Freehand's privileged transport and credential files out of both processes.
-        let mut fs = PermissionProfile::workspace_write().file_system_sandbox_policy();
-        for path in &self.deny_read {
-            fs.entries.push(FileSystemSandboxEntry::new(
-                PathUri::from_host_native_path(path)?.into(),
-                FileSystemAccessMode::Deny,
-            ));
-        }
-        let network = if self.network_access {
-            NetworkSandboxPolicy::Enabled
-        } else {
-            NetworkSandboxPolicy::Restricted
-        };
-        let owner = PermissionProfile::from_runtime_permissions(&fs, network);
-        Ok(if self.reviewer {
-            reviewer_permission_profile(&owner)
-        } else {
-            owner
-        })
-    }
-
     async fn execute(mut self) -> Result<i32> {
         let decision = self.invocation.review();
         let mode = self.invocation.sandbox_permissions;
-        if self.reviewer || self.terminal {
+        // Older clients submitted reviewer jobs here. Never run one with workspace write access.
+        ensure!(
+            !self.reviewer,
+            "reviewer requires the investigation channel"
+        );
+        if self.terminal {
             ensure!(
                 self.broker.is_none() && self.invocation.prefixes.is_empty(),
                 "invalid isolated job"
@@ -114,10 +119,6 @@ impl Job {
             );
             ensure!(decision["dangerous"] != true, "approval policy is never");
         }
-        ensure!(
-            self.reviewer || (self.shell.is_none() && !self.login),
-            "unexpected shell"
-        );
         let additional = match (mode, self.additional_permissions.take()) {
             (SandboxPermissions::WithAdditionalPermissions, Some(grant)) => {
                 let grant = normalize_additional_permissions(grant).map_err(anyhow::Error::msg)?;
@@ -142,7 +143,7 @@ impl Job {
         let args = shell_command(&self.invocation.command);
         if mode.requires_escalated_permissions() || decision["bypass_sandbox"] == true {
             ensure!(
-                !self.reviewer && !self.terminal && self.broker.is_some(),
+                !self.terminal && self.broker.is_some(),
                 "approval unavailable"
             );
             let error = std::process::Command::new(&args[0])
@@ -153,36 +154,32 @@ impl Job {
                 .exec();
             return Err(error.into());
         }
-        let profile = self.profile()?;
+        let profile = workspace_profile(&self.deny_read, self.network_access)?;
         let root = PathUri::from_host_native_path(&self.project)?;
         let cwd = PathUri::from_host_native_path(&self.cwd)?;
         let explicit_network = additional
             .as_ref()
             .and_then(|p| p.network.as_ref())
             .is_some_and(|n| n.enabled == Some(true));
-        let network =
-            if !self.terminal && !self.reviewer && !self.network_access && !explicit_network {
-                Some(proxy::start(self.broker, self.hosts).await?)
-            } else {
-                None
-            };
+        let network = if !self.terminal && !self.network_access && !explicit_network {
+            Some(proxy::start(self.broker, self.hosts).await?)
+        } else {
+            None
+        };
         let proxy = network.as_ref().map(|(p, _)| p);
-        let manager = if self.terminal || self.tty {
+        let manager = if self.terminal {
             SandboxManager::for_inherited_terminal(&[])
         } else {
             SandboxManager::new()
         };
-        let shell = self.shell.as_deref().unwrap_or(&args[0]);
         let shell_args = if self.terminal {
             vec!["--noprofile".into(), "--norc".into(), "-i".into()]
-        } else if self.login {
-            vec!["-lc".into(), self.invocation.command]
         } else {
             args[1..].to_vec()
         };
         let wrapped = manager.transform(SandboxTransformRequest {
             command: SandboxCommand {
-                program: shell.into(),
+                program: args[0].clone().into(),
                 args: shell_args,
                 cwd,
                 env: self.env,
@@ -219,6 +216,10 @@ impl Job {
 
 async fn run() -> Result<i32> {
     let arg = std::env::args().nth(1).context("missing operation")?;
+    if arg == "--investigate" {
+        investigation::serve().await?;
+        return Ok(0);
+    }
     if arg == "--reviewer" {
         reviewer::serve().await?;
         return Ok(0);
@@ -242,8 +243,15 @@ async fn run() -> Result<i32> {
     Ok(0)
 }
 
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some(codex_exec_server::CODEX_FS_HELPER_ARG1) {
+        codex_exec_server::run_fs_helper_main();
+    }
+    run_main();
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() {
+async fn run_main() {
     let code = run().await.unwrap_or_else(|error| {
         eprintln!("[Freehand] Codex sandbox: {error}");
         126

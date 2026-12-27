@@ -390,15 +390,11 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
     """Run the person's own `!command` under the same project policy as model commands.
     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
-    from freehand.runtime import codex_sandbox, permissions
+    from freehand.runtime import permissions
     if selection is None:
         selection = permissions.Selection(permissions.default_mode() if permission_mode is None else permission_mode)
     try:
-        if selection.mode == "full":
-            argv, env = permissions.original_bash(command)
-        else:
-            argv, env = codex_sandbox.command(cwd, command, selection=selection, manual=True,
-                                           task="Manual shell command requested directly by the user: " + command)
+        argv, env = selection.manual_command(cwd, command)
         proc = selection.start(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, env=env)
     except FileNotFoundError as exc:

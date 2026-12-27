@@ -186,8 +186,12 @@ Source [openai/codex at rust-v0.180.0](https://github.com/openai/codex/tree/rust
   The Web UI adapts the numbered choices and default bindings from `tui/src/bottom_pane/approval_overlay.rs`
   and `tui/src/keymap.rs` to Freehand's available session and project grants.
   The policy and template are included directly from the pinned prompts directory.
-- Freehand supplies the Python journal adapter, local permission controls, Responses transport, and a
-  read-only process host for the direct investigation tools. The app does not bundle a second CLI or terminal UI.
+- The investigation host compiles Codex's local unified exec process, command parser, process store, output
+  collection and formatting from `core/src/unified_exec`, `core/src/shell.rs`, and `core/src/tools`.
+  It uses the upstream executor filesystem, image utilities and environment projection. Freehand adapts the
+  session-specific parts to one local read-only environment and a private JSON pipe for each investigation.
+- Freehand supplies the Python journal adapter, local permission controls and Responses transport.
+  The app does not bundle a second CLI or terminal UI.
 - The full [Apache License](src/freehand/runtime/guardian_policy/LICENSE) and upstream
   [NOTICE](src/freehand/runtime/guardian_policy/NOTICE) are also packaged in
   `freehand/_internal/freehand/runtime/guardian_policy/` under the macOS app's Resources directory.

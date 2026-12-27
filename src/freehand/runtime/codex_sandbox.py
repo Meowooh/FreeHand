@@ -48,7 +48,8 @@ def validate_project(path: Path, install: Path, *, web_workspace=False) -> Path:
     # No-project chats are assigned a single managed folder by session.create.
     managed = (web_workspace and root == path and root.parent == state / "workspaces"
                and re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", root.name) is not None)
-    if (not managed and (root.is_relative_to(state) or state.is_relative_to(root))) or root.is_relative_to(install):
+    if (root.is_relative_to(install) or root.is_relative_to(codex_native.bundled())
+            or (not managed and (root.is_relative_to(state) or state.is_relative_to(root)))):
         raise ValueError("项目不能与 Freehand 的应用或配置目录重叠")
     return root
 
@@ -136,29 +137,22 @@ def _options(args, root):
             "prefix_rule": prefix if mode == "require_escalated" else None}
 
 
-def _make_job(root, script, *, workdir=None, terminal=False, reviewer=False, tty=False, shell=None, login=False):
+def _environment(root):
     if not active():
         raise RuntimeError("未启动沙箱")
     sandbox = _active
     root = validate_project(root, sandbox.install, web_workspace=sandbox.project is None)
     if (sandbox.project is not None and sandbox.project != root) or not sandbox.private.is_dir():
         raise ValueError("会话工作目录与启动项目不同")
-    if "\0" in script:
-        raise ValueError("NUL in command")
     # Only the native host receives the review socket. No bearer token or Freehand login in the child.
     state = auth.home().resolve()
     private_paths = [sandbox.private, state / "auth.json", state / "web.guard.json", state / "command-grants.json",
-                     state / "guard.json"]
+                     state / "guard.json", state / "plugins"]
     env = {"PATH": _PATH, "LANG": "en_US.UTF-8", "HOME": str(Path.home()), "TMPDIR": tempfile.gettempdir(),
-           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "SHELL": shell or "/bin/bash"}
+           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "SHELL": "/bin/bash"}
     if _CA.is_file():
         env["CURL_CA_BUNDLE"] = str(_CA)
-    if terminal or tty:
-        env.update(TERM="xterm-256color", COLORTERM="truecolor")
-    return {"project": str(root), "cwd": str(workdir or root), "command": script, "env": env,
-            "deny_read": list(map(str, private_paths)), "hosts": sandbox.hosts,
-            "network_access": sandbox.network_access, "terminal": terminal,
-            "reviewer": reviewer, "tty": tty, "shell": shell, "login": login}
+    return {"project": str(root), "env": env, "deny_read": list(map(str, private_paths))}
 
 
 def _launch(job):
@@ -167,9 +161,8 @@ def _launch(job):
     return [str(_active.runner), f.name], job["env"]
 
 
-def investigation(project, script, **options):
-    # No broker, approval prefixes, or permission overrides can enter the reviewer's job.
-    return _launch(_make_job(Path(project), script, reviewer=True, **options))
+def investigation(project):
+    return _environment(project)
 
 
 def command(cwd, script, output=None, *, task="", args=None, bound=None, terminal=False, reviewer=None,
@@ -177,12 +170,17 @@ def command(cwd, script, output=None, *, task="", args=None, bound=None, termina
     if not cwd or not active():
         raise RuntimeError("未启动沙箱或缺少项目路径")
     ipc = _active.ipc
-    job = _make_job(Path(cwd), script, terminal=terminal)
+    if "\0" in script:
+        raise ValueError("NUL in command")
+    job = _environment(Path(cwd))
+    job.update(cwd=job["project"], command=script, terminal=terminal,
+               network_access=_active.network_access, hosts=_active.hosts)
     root = Path(job["project"])
     if (bound is not None and root != Path(bound).resolve(strict=True)
             or _active.project is None and output is not None and bound is None):
         raise ValueError("会话项目与执行路径不一致")
     if terminal:
+        job["env"].update(TERM="xterm-256color", COLORTERM="truecolor")
         return _launch(job)
     reviewer = selection.mode if selection is not None else reviewer or "auto"
     if reviewer not in ("ask", "auto"):

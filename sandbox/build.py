@@ -1,5 +1,7 @@
-"""Build the macOS helper against immutable Codex sources, outside the working tree."""
+"""Build the Codex plugin independently. Only an explicit --install changes the selected provider."""
+import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -45,7 +47,7 @@ def prepare(work):
     return adapter
 
 
-def main():
+def build():
     base = Path(os.environ["FH_WORK"])
     work = base.resolve()
     if not base.is_absolute() or work == Path("/") or work == ROOT or work == ROOT.parent:
@@ -69,6 +71,62 @@ def main():
         raise RuntimeError("Codex helper contains a development path")
     subprocess.run([binary, "--catalog"], check=True, stdout=subprocess.DEVNULL)
     print(f"Codex {REV[:12]}  {binary.stat().st_size:,} bytes")
+    return binary
+
+
+def select(component, binary):
+    # Keep running hosts on their original files. Both roles can share one
+    # immutable executable and either role can return to the bundled provider.
+    home = Path(os.environ.get("FREEHAND_HOME") or Path.home() / ".freehand").resolve()
+    folder = home / "plugins"
+    config = folder / "codex.json"
+    if folder.is_symlink() or config.is_symlink():
+        raise ValueError("Plugin directory and selection must not be symbolic links")
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    active = json.loads(config.read_bytes()) if config.exists() else {}
+    if not isinstance(active, dict) or set(active) - {"sandbox", "guardian"}:
+        raise ValueError("Invalid plugin selection")
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        if binary is not None:
+            staged = Path(tmp) / BINARY
+            shutil.copyfile(binary, staged)
+            staged.chmod(0o500)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", staged], check=True)
+            digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+            target = folder / digest / BINARY
+            if target.parent.is_symlink() or target.is_symlink():
+                raise ValueError("Refusing to install through a symbolic link")
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            if target.exists():
+                if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                    raise ValueError("Plugin file does not match its content address")
+            else:
+                staged.rename(target)
+        for key in (("sandbox", "guardian") if component == "both" else (component,)):
+            if binary is None:
+                active.pop(key, None)
+            else:
+                active[key] = digest
+        selection = Path(tmp) / "codex.json"
+        selection.write_text(json.dumps(active, sort_keys=True) + "\n")
+        selection.replace(config)
+    print(f"{component}: {'locally built' if binary else 'bundled'} plugin selected for the next backend start")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    choice = parser.add_mutually_exclusive_group()
+    roles = ("sandbox", "guardian", "both")
+    choice.add_argument("--install", choices=roles, help="build and select the local plugin")
+    choice.add_argument("--bundled", choices=roles, help="use the provider shipped with Freehand again")
+    args = parser.parse_args()
+    if args.bundled:
+        select(args.bundled, None)
+        return
+    binary = build()
+    if args.install:
+        select(args.install, binary)
 
 
 if __name__ == "__main__":

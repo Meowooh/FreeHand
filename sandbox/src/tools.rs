@@ -6,6 +6,11 @@ use codex_guardian_reviewer::reviewer_tool_policy;
 use codex_tools::{ToolName, create_tools_json_for_responses_api};
 use serde_json::{Value, json};
 
+// Reviewers never have a stdin approval channel.
+pub(crate) mod sandboxing {
+    pub(crate) use std::convert::Infallible as ToolError;
+}
+
 const LEGACY_ENVIRONMENT_ID_DESCRIPTION: &str =
     "Environment id from <environment_context>. Omit to use the primary environment.";
 const ENVIRONMENT_ID_DESCRIPTION: &str =
@@ -60,14 +65,8 @@ pub fn catalog() -> Result<Value> {
             unified_image_budget: false,
             environment_id_description: None,
         }),
+        crate::context::spec(),
     ])?;
-    // core/src/tools/handlers/environment_info.rs depends on the host's live TurnContext.
-    tools.push(json!({
-        "type":"function", "name":"environment_info", "strict":false,
-        "description":"Returns the environment's status, cwd, shell and permissions.",
-        "parameters":{"type":"object","properties":{"environment_id":{"type":"string"}},
-            "required":["environment_id"],"additionalProperties":false}
-    }));
     tools.retain(|t| policy.allows(&ToolName::plain(t["name"].as_str().unwrap())));
     Ok(json!({
         "tools":tools, "approval_parameters":properties,

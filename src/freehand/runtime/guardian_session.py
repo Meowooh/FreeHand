@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-import json
-import select
-import subprocess
+from contextlib import closing, contextmanager
 import threading
 import time
-import weakref
 
 if __package__:
     from . import auth, codex_native, guardian, providers, wsclient
 else:
     import auth, codex_native, guardian, providers, wsclient
+
+
+def probe():
+    # Exercise the actual ReviewerPool without opening a model connection.
+    with closing(Pool(None)) as pool:
+        ready = pool._call("prewarm")
+        if not isinstance(ready, dict) or not ready.get("thread") or not ready.get("cache_key"):
+            raise RuntimeError("Guardian 审批会话检查失败")
 
 
 def _remaining(deadline):
@@ -66,18 +70,7 @@ class _Wire:
                 raise providers.StreamFailure(error.get("code") or event.get("code"), "review unavailable")
 
 
-def _retire(process):
-    try:
-        process.stdin.close()
-        process.wait(timeout=1)
-    except (OSError, subprocess.TimeoutExpired):
-        process.kill()
-        process.wait()
-    finally:
-        process.stdout.close()
-
-
-class Pool:
+class Pool(codex_native.Channel):
     """The Rust host selects the trunk or a fork and commits transcript cursors.
     Only completed trunk turns update the encrypted replay history kept here.
     """
@@ -85,11 +78,7 @@ class Pool:
     def __init__(self, identity):
         self.identity = identity
         self.lock = threading.Lock()
-        self.process = subprocess.Popen(
-            [codex_native.directory() / codex_native.NAME, "--reviewer"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={"PATH": "/usr/bin:/bin"}, start_new_session=True)
-        self.retire = weakref.finalize(self, _retire, self.process)
+        super().__init__("reviewer")
         self.thread = None
         self.count = 0
         self.history = []
@@ -97,21 +86,10 @@ class Pool:
         self.busy = False
 
     def _call(self, op, **data):
-        if not self.retire.alive:
-            raise OSError("reviewer closed")
         try:
-            self.process.stdin.write(json.dumps(dict(data, op=op)).encode() + b"\n")
-            self.process.stdin.flush()
-            if not select.select([self.process.stdout], [], [], 10)[0]:
-                raise TimeoutError()
-            line = self.process.stdout.readline()
-            if not line:
-                raise OSError("reviewer closed")
-            return json.loads(line)
+            return self.request(dict(data, op=op))
         except (OSError, ValueError):
-            # Never consume a late reply as the answer to a different action.
             self._reset()
-            self.retire()
             raise
 
     def _reset(self):

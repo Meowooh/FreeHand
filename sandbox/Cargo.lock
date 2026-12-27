@@ -1713,6 +1713,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-environment-id"
+version = "0.180.0"
+dependencies = [
+ "codex-utils-model-facing-id",
+]
+
+[[package]]
 name = "codex-exec-server"
 version = "0.180.0"
 dependencies = [
@@ -2799,6 +2806,10 @@ dependencies = [
  "string_cache",
  "ts-rs",
 ]
+
+[[package]]
+name = "codex-utils-head-tail-buffer"
+version = "0.180.0"
 
 [[package]]
 name = "codex-utils-home-dir"
@@ -4254,6 +4265,8 @@ dependencies = [
  "anyhow",
  "codex-analytics",
  "codex-context-fragments",
+ "codex-environment-id",
+ "codex-exec-server",
  "codex-execpolicy-rules",
  "codex-features",
  "codex-guardian-context",
@@ -4265,11 +4278,22 @@ dependencies = [
  "codex-sandboxing",
  "codex-shell-command",
  "codex-tools",
+ "codex-utils-head-tail-buffer",
+ "codex-utils-image",
+ "codex-utils-output-truncation",
  "codex-utils-path-uri",
+ "codex-utils-pty",
+ "quote",
+ "rand 0.9.3",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
+ "shlex",
+ "syn 2.0.117",
+ "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]

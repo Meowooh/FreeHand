@@ -28,7 +28,7 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 
 - `check.sh` 验证 Rust、JS 桥接契约和受影响的 Python 路径。部分上游测试直接创建 Hub，
   `tests/tauri_guard.py` 为它们提供与桌面相同的沙箱，关闭真实审批和账户访问。
-- `cli.sh` 用 PyInstaller 将 Python 解释器、CLI、Web UI 和 Codex 沙箱组件 打包到独立资源目录。
+- `cli.sh` 用 PyInstaller 将 Python 解释器、CLI、Web UI 和 Codex 权限插件打包到独立资源目录。
   Python、Web UI 或沙箱变更后需要重跑。
 - `--smoke` 使用独立应用标识、临时用户目录和样例项目，打开真实的 WKWebView 并自动退出。
   覆盖工作台、菜单、权限切换、终端、预览、附件、通知、后台重启和离线恢复。不会请求模型。
@@ -47,7 +47,8 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 | `src/storage.rs` | 保存窗口状态、最近项目和未确认的草稿，向工作台重新提交丢失的写入 |
 | `build.rs` | 从上游 `desktop/` 复制图标、通知卡和提示音，适配本地资源路径 |
 | `../src/freehand/daemon.py`、`server.py` | 本机认证、后台归属、忙碌时拒绝重启、同步权限变更 |
-| `../src/freehand/runtime/` | 共享 CLI 与桌面的会话上下文、审批传输和调查进程管理 |
+| `../src/freehand/runtime/` | 共享 CLI 与桌面的会话上下文、审批传输和权限插件调用 |
+| `../sandbox/` | 独立构建的沙箱和 Guardian 插件，负责审批会话、调查工具和终端生命周期 |
 
 新工作台只在本机回环地址连接。Rust 和页面分别校验服务的随机质询响应。
 桌面窗口只把令牌交给已验证的顶层工作台，页面初始化后清除临时交接数据。预览页没有桌面权限。
@@ -63,14 +64,10 @@ WebKit 集成测试用模拟存储代替登录钥匙串。正式包优先使用 
 
 ## Codex 组件
 
-sandbox/build.py 校验 Codex 源码归档的 SHA-256，按 sandbox/Cargo.lock 在 FH_WORK 下构建。
-应用只携带编译好的 freehand-codex-sandbox。组件使用 macOS Seatbelt，网络策略由同一权限配置决定。
-上游 Guardian 的提示、策略、上下文、返回解析和工具描述在构建时链接或从固定源文件直接引入。
-当前对话的审批通过匿名管道调用同一个组件的 `--reviewer`，由上游 ReviewerPool 管理复用与分支。
-登录凭据和网络连接留在 Freehand 主进程。Web UI 复用原有任务状态行，状态内容由 Codex TUI 的
-`PendingGuardianReviewStatus` 生成。升级时同时检查 `sandbox/build.rs` 引用的状态结构和前缀规则。
-更新 Codex 时，先改源码提交及校验值，核对 build.rs 和 src/tools.rs 引用的上游路径及接口。
-在 FH_WORK/adapter 内重新解析锁文件并复制回 sandbox/Cargo.lock，最后运行以上整套验证。
+默认随包携带一个 `freehand-codex-sandbox`，提供沙箱和 Guardian 两项能力。
+复用已构建的插件时，可在执行 `cli.sh` 前将 `FH_CODEX_PLUGIN` 设为可信可执行文件的绝对路径。
+该变量仅供打包使用。安装后可以[分别更新沙箱和 Guardian](../sandbox/README.md)，不用重新编译桌面应用。
+登录凭据和网络连接留在 Freehand 主进程。Web UI 复用原有任务状态行，状态内容来自 Codex TUI。
 
 ## 手动更新
 

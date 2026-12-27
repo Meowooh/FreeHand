@@ -56,14 +56,15 @@ class Terminal:
         try:
             os.set_blocking(self.fd, False)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
-            from freehand.runtime import permissions, codex_sandbox
-            if permissions.default_mode() == "full" and not codex_sandbox.active():
+            from freehand.runtime import permissions
+            prepared = permissions.terminal_command(cwd)
+            if prepared is None:
                 shell = os.environ.get("SHELL") or "/bin/bash"
                 env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
                 command = ([sys.executable, "__terminal__", shell] if getattr(sys, "frozen", False)
                            else pylaunch.module_command("freehand.terminal_child", shell))
             else:
-                sandbox, env = codex_sandbox.command(cwd, "", terminal=True)
+                sandbox, env = prepared
                 # The sandbox wrapper also needs a controlling PTY. Otherwise
                 # Ctrl+C is input text instead of an interrupt for the foreground job.
                 args = ["--sandbox", *sandbox]

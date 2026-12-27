@@ -49,9 +49,8 @@ try:                                   # imported as freehand.runtime.agent
     from . import providers as _providers
     from . import compaction as _compaction
     from . import progress as _progress
-    from . import shellenv as _shellenv
     from . import osutil as _osutil
-    from . import codex_native, codex_sandbox, permissions
+    from . import permissions
     from . import calltrace as _trace
     from . import imagefiles as _images
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
@@ -60,9 +59,8 @@ except ImportError:                    # run as a script (container mode): its o
     import providers as _providers  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
-    import shellenv as _shellenv  # noqa: E402
     import osutil as _osutil  # noqa: E402
-    import codex_native, codex_sandbox, permissions  # noqa: E402
+    import permissions  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
@@ -814,12 +812,7 @@ class Agent:
         specs = tool_specs(self.user, interactive=self._interactive)
         if self._interactive and self.user_input is not None:
             specs.append(self.user_input.spec)
-        if self.permission_mode == "full":
-            bash = specs[0]
-            bash["description"] = bash["description"].replace(
-                "inside the Codex workspace-write sandbox", "as the current user without a sandbox")
-        elif codex_sandbox.active():
-            specs[0]["parameters"]["properties"].update(codex_native.catalog()["approval_parameters"])
+        self.command_permissions.configure_bash(specs[0])
         return specs
 
     @property
@@ -833,12 +826,7 @@ class Agent:
 
     @property
     def prompt(self):
-        # A grant, revocation or reviewer outage can change the permissions
-        # between model calls without explicitly switching the current mode.
-        if self.permission_mode == "full" or not codex_sandbox.active():
-            return self._prompt
-        root = self.guard_root or self.cfg.get("workdir")
-        return self._prompt + "\n" + codex_sandbox.instructions(self.command_permissions, root)
+        return self.command_permissions.prompt(self._prompt, self.guard_root or self.cfg.get("workdir"))
 
     @prompt.setter
     def prompt(self, text):
@@ -1687,15 +1675,9 @@ class Agent:
         cwd = self.cfg.get("workdir")
         selection = self.command_permissions
         try:
-            if selection.mode == "full":
-                if not cwd or (self.guard_root and Path(cwd).resolve(strict=True) != self.guard_root):
-                    raise ValueError("会话项目与执行路径不一致")
-                env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
-                env["FREEHAND_SESSION"] = str(self.h)
-                argv, env = permissions.original_bash(cmd, env)
-            else:
-                argv, env = codex_sandbox.command(cwd, cmd, self.out_path(k), task=self.guard_task,
-                                               args=args, bound=self.guard_root, selection=selection)
+            argv, env = selection.agent_command(
+                cwd, cmd, self.out_path(k), task=self.guard_task, args=args, bound=self.guard_root,
+                session=self.h, env_policy=self.cfg.get("shell_environment_policy"))
         except (OSError, ValueError, RuntimeError) as exc:
             return f"bash: sandbox unavailable, command refused: {exc}"
         outfile = self.out_path(k)

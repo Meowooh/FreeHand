@@ -8,9 +8,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from freehand import session
-from freehand.runtime import auth, codex_native, codex_sandbox, decisions, permissions
+from freehand.runtime import auth, codex_native, codex_sandbox, decisions, guardian_session, guardian_tools, permissions
 
 
 def sandbox_dir() -> Path:
@@ -32,9 +33,16 @@ def probe(root):
         test = subprocess.run(argv, env=env, capture_output=True, timeout=15)
         if test.returncode != 0 or test.stdout != b"ready":
             raise RuntimeError("项目沙箱检查失败 " + test.stderr.decode(errors="replace")[:240])
-        argv, env = codex_sandbox.investigation(root, f'! (echo changed > "{outside}") 2>/dev/null')
-        test = subprocess.run(argv, env=env, capture_output=True, timeout=15)
-        if test.returncode != 0 or outside.read_text() != "probe":
+        command = f'! (echo changed > "{outside}") 2>/dev/null && printf readonly'
+        try:
+            guardian_session.probe()
+            with guardian_tools.Investigation(root, time.monotonic() + 15, lambda: True, lambda _: False) as tools:
+                result = tools.execute({"name": "exec_command", "call_id": "probe",
+                                        "arguments": json.dumps({"cmd": command, "login": False})})
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Guardian 审批或只读调查接口不可用。请检查插件或恢复内置组件。") from exc
+        output = result["output"]
+        if not isinstance(output, str) or not output.endswith("readonly") or outside.read_text() != "probe":
             raise RuntimeError("Guardian 只读沙箱检查失败")
 
 

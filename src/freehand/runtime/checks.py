@@ -15,7 +15,7 @@ def require(ok, message):
 
 def check(runtime, policy, install, runner):
     """Offline integration test. All files, including mock credentials, are disposable."""
-    from freehand import inputs
+    from freehand import access, inputs
     with tempfile.TemporaryDirectory(prefix=".fh-check-", dir=Path.home()) as tmp, socket.socket() as listener:
         base = Path(tmp)
         root = base / "project with spaces"
@@ -39,6 +39,8 @@ def check(runtime, policy, install, runner):
         agent.cfg.update(workdir=str(root), shell_environment_policy={"inherit": "all"})
         fake = decisions.Reviewer("test-fake-credential", lambda *_: (None, "test denial"))
         with policy.session(root, install, runner, fake):
+            access.probe(root)
+
             def run(script, k, timeout=12):
                 return agent.tool_bash({"command": script, "timeout_s": timeout}, k)
 
