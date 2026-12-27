@@ -100,7 +100,8 @@ def test_decision_handoff(monkeypatch, choice, interact, approve, expected, ask)
     if ask:
         title, message, button = prompt.call_args.args
         assert "自动审批无法确定" in title and button == "允许这一次"
-        assert "example.invalid:443" in message and "/tmp/example" in message and "fetch" in message
+        assert "example.invalid:443" in message and "项目\nexample" in message and "fetch" in message
+        assert "/tmp/example" not in message
 
 
 @pytest.mark.parametrize("command,task,tty,interactive", [

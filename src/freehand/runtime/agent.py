@@ -51,7 +51,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import progress as _progress
     from . import shellenv as _shellenv
     from . import osutil as _osutil
-    from . import permissions, srt_policy
+    from . import codex_native, codex_sandbox, permissions
     from . import calltrace as _trace
     from . import imagefiles as _images
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
@@ -62,7 +62,7 @@ except ImportError:                    # run as a script (container mode): its o
     import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
     import osutil as _osutil  # noqa: E402
-    import permissions, srt_policy  # noqa: E402
+    import codex_native, codex_sandbox, permissions  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
@@ -309,7 +309,7 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
         "type": "function",
         "name": "bash",
         "description": (
-            "Run Bash inside a macOS sandbox restricted to this project. Returns combined stdout+stderr and the "
+            "Run Bash inside the Codex workspace-write sandbox. Returns combined stdout+stderr and the "
             "exit code; the process group is killed after timeout_s seconds (default from config.json). For a job that "
             "should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later."
         ),
@@ -317,10 +317,6 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
             "type": "object",
             "properties": {
                 "command": {"type": "string"},
-                "read_file": {"type": "string", "description":
-                              "Optional absolute path to one existing external file under a review root."},
-                "write_file": {"type": "string", "description":
-                               "Request read/write on one existing file under a review root. Use only one field."},
                 "timeout_s": {"type": "integer", "description": "seconds before the command is killed"},
             },
             "required": ["command"],
@@ -757,7 +753,7 @@ class Agent:
         for d in (self.log_dir, self.state_dir, self.out_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
-        self.prompt: str = ""
+        self._prompt: str = ""
         self.items: list[dict[str, Any]] = []
         self.transcript_sha: str = ""
         self.saved_len: int = 0             # number of items in the transcript.json we last wrote
@@ -821,9 +817,9 @@ class Agent:
         if self.permission_mode == "full":
             bash = specs[0]
             bash["description"] = bash["description"].replace(
-                "inside a macOS sandbox restricted to this project", "as the current user without a sandbox")
-            for name in ("read_file", "write_file"):
-                bash["parameters"]["properties"].pop(name, None)
+                "inside the Codex workspace-write sandbox", "as the current user without a sandbox")
+        elif codex_sandbox.active():
+            specs[0]["parameters"]["properties"].update(codex_native.catalog()["approval_parameters"])
         return specs
 
     @property
@@ -833,7 +829,19 @@ class Agent:
     def set_permission_mode(self, mode):
         # Only the human-facing CLI and desktop handlers change this transient field.
         self.command_permissions = self.command_permissions.switch(mode)
-        self.prompt = self._full_prompt if mode == "full" else self._project_prompt
+
+    @property
+    def prompt(self):
+        # A grant, revocation or reviewer outage can change the permissions
+        # between model calls without explicitly switching the current mode.
+        if self.permission_mode == "full" or not codex_sandbox.active():
+            return self._prompt
+        root = self.guard_root or self.cfg.get("workdir")
+        return self._prompt + "\n" + codex_sandbox.instructions(self.command_permissions, root)
+
+    @prompt.setter
+    def prompt(self, text):
+        self._prompt = text
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -999,23 +1007,12 @@ class Agent:
             p.write_bytes(raw)
         # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
         # the API whose format transcript.json is in.
-        self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
-                       .replace("{image_part}", self.provider.image_part))
+        self._prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
+                        .replace("{image_part}", self.provider.image_part))
         if self._interactive and self.user_input is not None:
-            self.prompt = self.prompt.replace("Tool: bash.", "Tools: bash, request_user_input.", 1)
-        self._full_prompt = self.prompt
-        self.prompt += ("\nProject sandbox overrides earlier access instructions. Work inside the selected project. "
-                        "Bash cannot access credentials, transcript files, login profile or write .git. Web requests "
-                        "through the sandbox proxy are reviewed on demand. For a necessary external file, request "
-                        "one absolute read_file OR write_file on the bash call BEFORE running. Such calls are offline. "
-                        "Never automatically replay commands after a partial failure. Do not circumvent denials. "
-                        "The project is writable. Preserve existing work and do not run destructive operations.\n")
-        self.prompt += srt_policy.access_note()
+            self._prompt = self._prompt.replace("Tool: bash.", "Tools: bash, request_user_input.", 1)
         if self.cfg.get("progress_updates") is True:
-            self.prompt += _progress.PROMPT
-            self._full_prompt += _progress.PROMPT
-        self._project_prompt = self.prompt
-        self.set_permission_mode(self.permission_mode)
+            self._prompt += _progress.PROMPT
 
     def switch_api(self, model: str, provider: str, **settings: Any) -> None:
         """Interactive, between turns: move the session to another API (a /model pick of a model that another API
@@ -1696,7 +1693,7 @@ class Agent:
                 env["FREEHAND_SESSION"] = str(self.h)
                 argv, env = permissions.original_bash(cmd, env)
             else:
-                argv, env = srt_policy.command(cwd, cmd, self.out_path(k), task=self.guard_task,
+                argv, env = codex_sandbox.command(cwd, cmd, self.out_path(k), task=self.guard_task,
                                                args=args, bound=self.guard_root, selection=selection)
         except (OSError, ValueError, RuntimeError) as exc:
             return f"bash: sandbox unavailable, command refused: {exc}"

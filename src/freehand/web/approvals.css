@@ -11,7 +11,8 @@
 #approval pre { margin: 11px 0 8px; padding: 9px 11px; background: var(--fill); border-radius: var(--radius-m);
   white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); color: var(--soft);
   max-height: 15vh; overflow: auto; user-select: text; }
-.approval-note { font-size: var(--text-s); color: var(--muted); margin-top: 7px; }
+.approval-note { font-size: var(--text-s); color: var(--muted); margin-top: 7px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval-actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 12px; }
 .approval-actions .btn:first-child { margin-right: auto; }
 .approval-settings { display: contents; }

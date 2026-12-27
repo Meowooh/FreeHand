@@ -6,18 +6,19 @@ Rust 和 Tauri 2 管理窗口，WKWebView 加载内置 CLI 通过 `web --backgro
 
 ## 本地构建
 
-准备 Apple Silicon Mac、Xcode 命令行工具、Rust 1.96.1、uv、npm 和 Homebrew Node.js 22.12+。
-沙箱启动器使用固定路径 `/opt/homebrew/bin/node`。版本按 `Cargo.lock`、`uv.lock` 和
-`sandbox/package-lock.json` 解析。以下命令在仓库根目录运行，终端需要能启动本机窗口和 Seatbelt。
+准备 Apple Silicon Mac、Xcode 命令行工具、Rust 1.99.1、uv 和 Node.js 22.12+。
+Node 只用于检查 JavaScript。应用运行时使用内置的 Python 和 Rust 组件。
+在仓库根目录执行以下命令，终端需要能启动本机窗口和 Seatbelt。
+构建目录请放在 /tmp 和 TMPDIR 之外，便于验证项目外写入限制。
 
 ```sh
-export FH_WORK="$(mktemp -d /private/tmp/Freehand-build-XXXXXX)"
+export FH_WORK="$(mktemp -d "$HOME/.freehand-build-XXXXXXXX")"
+export RUSTUP_TOOLCHAIN=1.99.1
 export CARGO_TARGET_DIR="$FH_WORK/target"
 export UV_PROJECT_ENVIRONMENT="$FH_WORK/venv"
 uv sync --locked --extra dev --python 3.12
 uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" pyinstaller==6.22.3
 export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
-npm ci --prefix sandbox --ignore-scripts --no-fund --no-audit
 bash desktop-tauri/scripts/check.sh
 bash desktop-tauri/scripts/cli.sh
 python desktop-tauri/scripts/bundle.py --smoke
@@ -27,7 +28,7 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 
 - `check.sh` 验证 Rust、JS 桥接契约和受影响的 Python 路径。部分上游测试直接创建 Hub，
   `tests/tauri_guard.py` 为它们提供与桌面相同的沙箱，关闭真实审批和账户访问。
-- `cli.sh` 用 PyInstaller 将 Python 解释器、CLI、Web UI 和 Sandbox Runtime 打包到独立资源目录。
+- `cli.sh` 用 PyInstaller 将 Python 解释器、CLI、Web UI 和 Codex 沙箱组件 打包到独立资源目录。
   Python、Web UI 或沙箱变更后需要重跑。
 - `--smoke` 使用独立应用标识、临时用户目录和样例项目，打开真实的 WKWebView 并自动退出。
   覆盖工作台、菜单、权限切换、终端、预览、附件、通知、后台重启和离线恢复。不会请求模型。
@@ -46,7 +47,7 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 | `src/storage.rs` | 保存窗口状态、最近项目和未确认的草稿，向工作台重新提交丢失的写入 |
 | `build.rs` | 从上游 `desktop/` 复制图标、通知卡和提示音，适配本地资源路径 |
 | `../src/freehand/daemon.py`、`server.py` | 本机认证、后台归属、忙碌时拒绝重启、同步权限变更 |
-| `../src/freehand/runtime/` | 共享 CLI 与桌面的策略、审批、危险操作提示和沙箱执行 |
+| `../src/freehand/runtime/` | 共享 CLI 与桌面的会话上下文、审批传输和调查进程管理 |
 
 新工作台只在本机回环地址连接。Rust 和页面分别校验服务的随机质询响应。
 桌面窗口只把令牌交给已验证的顶层工作台，页面初始化后清除临时交接数据。预览页没有桌面权限。
@@ -57,8 +58,16 @@ python desktop-tauri/scripts/bundle.py --output "$FH_WORK/packages"
 审批密钥设置仅在 Tauri 的通用页面出现。打开页面只查询条目元数据，密钥不经过网页或 HTTP 服务。
 WebKit 集成测试用模拟存储代替登录钥匙串。正式包优先使用 Freehand 的 ChatGPT 登录，未登录订阅时才读取备用密钥。
 退出时保留仍在执行的后台任务。重新打开只接入同一构建中符合隔离要求的后台。
-重启被拒绝时先保存工作并结束已有任务和终端。启动失败可检查上述 Node 路径和 `~/.freehand/web.guard.log`，
+重启被拒绝时先保存工作并结束已有任务和终端。启动失败可检查应用内的 Rust 组件是否完整，并查看 `~/.freehand/web.guard.log`，
 分享日志前请去掉个人信息。更换安装目录或版本前先结束后台任务。
+
+## Codex 组件
+
+sandbox/build.py 校验 Codex 源码归档的 SHA-256，按 sandbox/Cargo.lock 在 FH_WORK 下构建。
+应用只携带编译好的 freehand-codex-sandbox。组件使用 macOS Seatbelt，网络策略由同一权限配置决定。
+上游 Guardian 的提示、策略、上下文、返回解析和工具描述在构建时链接或从固定源文件直接引入。
+更新 Codex 时，先改源码提交及校验值，核对 build.rs 和 src/tools.rs 引用的上游路径及接口。
+在 FH_WORK/adapter 内重新解析锁文件并复制回 sandbox/Cargo.lock，最后运行以上整套验证。
 
 ## 手动更新
 

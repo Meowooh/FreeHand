@@ -11,7 +11,14 @@ window.freehandApprovals = (() => {
     if (!request) return;
     const sid = view.session;
     const head = el("div", "approval-head");
-    const titles = {network: "允许访问", file_read: "允许读取", file_write: "允许读写", command: "允许执行"};
+    if (request.kind === "review") {
+      head.setAttribute("role", "status");
+      const label = request.investigating ? "Guardian 正在只读检查" : "Guardian 正在审批";
+      head.append(icon("accessShield"), el("b", "", label), el("span", "approval-project", request.project));
+      area.append(head);
+      return;
+    }
+    const titles = {network: "允许访问", command: "允许"};
     const title = titles[request.kind];
     head.append(icon("accessShield"), el("b", "", title + " " + request.target + "？"),
       el("span", "approval-project", request.project));
@@ -19,10 +26,13 @@ window.freehandApprovals = (() => {
     const note = request.outage ? request.outage + "。已切换为「询问我」，沙箱仍开启。"
       : request.uncertain ? "缺少足够的审批信息，请你确认。" : "";
     if (note) area.append(el("div", "approval-note", note));
+    if (request.details) area.append(el("div", "approval-note", request.details));
     area.append(el("pre", "", request.command));
+    if (request.prefix) area.append(el("div", "approval-note",
+      "记住后，匹配此前缀的命令可在沙箱外执行  " + request.prefix));
     const buttons = el("div", "approval-actions");
     const options = [["deny", "拒绝"]];
-    if (request.kind === "network") {
+    if (request.kind === "network" || request.prefix) {
       options.push(["session", "本次会话允许"]);
       if (request.remember) options.push(["project", "此项目始终允许"]);
     }
@@ -62,6 +72,10 @@ window.freehandApprovals = (() => {
       const source = {plan: "ChatGPT 订阅", key: "API Key", unavailable: "无法读取登录状态"}[data.source];
       const detail = data.source === "unavailable" ? source : source + " · " + data.model;
       summary.replaceChildren(card("替我决定", detail));
+      if (typeof data.network_access === "boolean") {
+        const network = data.network_access ? "允许联网" : "联网受限";
+        summary.append(card("Codex 项目沙箱", "项目外可读，写入受限 · " + network));
+      }
       saved.replaceChildren();
       if (!data.rules.length) return;
       saved.append(el("h3", "", "已记住的项目授权"));
@@ -77,7 +91,7 @@ window.freehandApprovals = (() => {
             toast(err.message);
           }
         };
-        saved.append(card(rule.project, "允许访问 " + rule.target, revoke));
+        saved.append(card(rule.project, (rule.command ? "允许在沙箱外执行 " : "允许访问 ") + rule.target, revoke));
       }
     }
     try {

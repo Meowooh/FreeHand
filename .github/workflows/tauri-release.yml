@@ -33,18 +33,13 @@ jobs:
       - name: Prepare a disposable Apple Silicon builder
         run: |
           test "$(uname -m)" = arm64
-          if [ ! -x /opt/homebrew/bin/node ]; then
-            mkdir -p /opt/homebrew/bin
-            ln -s "$(command -v node)" /opt/homebrew/bin/node
-          fi
-          rustup toolchain install 1.96.1 --profile minimal
-          echo 'RUSTUP_TOOLCHAIN=1.96.1' >> "$GITHUB_ENV"
+          rustup toolchain install 1.99.1 --profile minimal
+          echo 'RUSTUP_TOOLCHAIN=1.99.1' >> "$GITHUB_ENV"
           echo "FH_WORK=$RUNNER_TEMP/freehand" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/freehand/target" >> "$GITHUB_ENV"
           uv sync --locked --extra dev --python 3.12
           uv pip install --python .venv/bin/python pyinstaller==6.22.3
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          npm ci --prefix sandbox --ignore-scripts --no-audit --no-fund
       - name: Run desktop and offline guard tests
         run: bash desktop-tauri/scripts/check.sh
       - name: Freeze the CLI, verify WebKit and check the extracted zip
@@ -79,5 +74,5 @@ jobs:
           gh release create "tauri-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
             --title "Freehand Tauri for Mac · build $GITHUB_RUN_NUMBER" \
-            --notes "Personal Apple Silicon build with a local ad-hoc signature. Requires Homebrew Node." \
+            --notes "Personal Apple Silicon build with a local ad-hoc signature and bundled Codex sandbox." \
             *.zip *.sha256

@@ -10,13 +10,11 @@ import tempfile
 import threading
 
 from freehand import session
-from freehand.runtime import auth, decisions, permissions, srt_policy
+from freehand.runtime import auth, codex_native, codex_sandbox, decisions, permissions
 
 
 def sandbox_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "sandbox"
-    return Path(__file__).resolve().parents[2] / "sandbox"
+    return codex_native.directory()
 
 
 def pick_mode(args):
@@ -29,11 +27,15 @@ def probe(root):
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="freehand-probe-") as tmp:
         outside = Path(tmp) / "fixture"
         outside.write_text("probe")
-        command = f"if /bin/cat {outside} >/dev/null 2>&1; then exit 1; fi; printf ready"
-        argv, env = srt_policy.command(root, command)
+        command = f'if [ "$(/bin/cat {outside})" = probe ]; then printf ready; fi'
+        argv, env = codex_sandbox.command(root, command)
         test = subprocess.run(argv, env=env, capture_output=True, timeout=15)
         if test.returncode != 0 or test.stdout != b"ready":
             raise RuntimeError("项目沙箱检查失败 " + test.stderr.decode(errors="replace")[:240])
+        argv, env = codex_sandbox.investigation(root, f'! (echo changed > "{outside}") 2>/dev/null')
+        test = subprocess.run(argv, env=env, capture_output=True, timeout=15)
+        if test.returncode != 0 or outside.read_text() != "probe":
+            raise RuntimeError("Guardian 只读沙箱检查失败")
 
 
 def policy_options():
@@ -41,16 +43,19 @@ def policy_options():
     if path.is_symlink():
         raise ValueError("guard.json 不能是符号链接")
     policy = json.loads(path.read_text()) if path.exists() else {}
-    if (not isinstance(policy, dict) or set(policy) - {"allow_hosts", "review_roots"}
-            or not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in policy.values())
+    # review_roots from the old sandbox is accepted for existing installations.
+    if (not isinstance(policy, dict) or set(policy) - {"allow_hosts", "review_roots", "network_access"}
+            or not isinstance(policy.get("network_access", False), bool)
+            or not all(isinstance(v, list) and all(isinstance(s, str) for s in v)
+                       for k, v in policy.items() if k != "network_access")
             or any(not Path(p).is_absolute() for p in policy.get("review_roots", []))):
-        raise ValueError("请检查 guard.json 中的 allow_hosts 和 review_roots")
-    return dict(hosts=policy.get("allow_hosts", []), review_roots=policy.get("review_roots", []))
+        raise ValueError("请检查 guard.json 中的 network_access、allow_hosts 和 review_roots")
+    return dict(hosts=policy.get("allow_hosts", []), network_access=policy.get("network_access", False))
 
 
 @contextmanager
 def startup(mode, project, background=False, *, interactive=False):
-    # A user who explicitly selected full access can still work without Node, a
+    # A user who explicitly selected full access can still work without the helper, a
     # Keychain item, or a functional sandbox. Start the sandbox once on switching back.
     from freehand.approvals import review_history
     reviewer = decisions.OnDemandReviewer(interactive=interactive, history=review_history)
@@ -66,7 +71,7 @@ def startup(mode, project, background=False, *, interactive=False):
                     raise RuntimeError("检测到未隔离的 hooks，请先停用")
                 folder = sandbox_dir()
                 with ExitStack() as trial:
-                    trial.enter_context(srt_policy.session(project, folder, folder / "guard-runner.mjs",
+                    trial.enter_context(codex_sandbox.session(project, folder, folder / codex_native.NAME,
                                                            reviewer, interactive=interactive, **policy_options()))
                     if project is None:
                         with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="freehand-test-") as tmp:
@@ -86,9 +91,9 @@ def run(args, dispatch):
     if args.check_permissions:
         from freehand.runtime import agent, checks
         folder = sandbox_dir()
-        runner = folder / "guard-runner.mjs"
-        checks.check(agent, srt_policy, folder, runner)
-        checks.review_checks(agent, srt_policy, folder, runner)
+        runner = folder / codex_native.NAME
+        checks.check(agent, codex_sandbox, folder, runner)
+        checks.review_checks(agent, codex_sandbox, folder, runner)
         return 0
     if args.set_decisions_key:
         if not sys.stdin.isatty():

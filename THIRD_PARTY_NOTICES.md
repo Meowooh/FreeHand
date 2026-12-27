@@ -171,18 +171,20 @@ SOFTWARE.
 
 ---
 
-## 6. OpenAI Codex Guardian
+## 6. OpenAI Codex sandbox and Guardian
 
 OpenAI Codex, Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
 
 Source [openai/codex at rust-v0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs)
 (`cc8ab2ea5654c15673ca3095fee461c88429a0c3`).
 
-- The two bundled files `policy.md` and `policy_template.md` are unchanged from `prompts/templates/guardian/`.
-- `network_trigger.md` and `output_contract.md` are extracted and assembled from `guardian-context/src/action.rs`,
-  `guardian-context/src/transcript_record.rs` and `ext/guardian-reviewer/src/assessment.rs`.
-- `src/freehand/runtime/guardian.py` adapts the synchronous review schema, assessment parsing and prompt composition
-  to Freehand's Python host, sandbox requests and existing conversation records.
+- The macOS helper links the unmodified Codex sandboxing, network proxy, shell command, execution policy,
+  permissions prompt, Guardian context and Guardian reviewer crates at the revision above.
+- The helper compiles the original Guardian assessment parser and tool specifications from upstream source files.
+  The build adapts their host dependencies and extracts the prefix suggestion exclusions from Codex core.
+  The policy and template are included directly from the pinned prompts directory.
+- Freehand supplies the Python journal adapter, local permission controls, Responses transport, and a
+  read-only process host for the direct investigation tools. It does not bundle the Codex CLI or its UI.
 - The full [Apache License](src/freehand/runtime/guardian_policy/LICENSE) and upstream
   [NOTICE](src/freehand/runtime/guardian_policy/NOTICE) are also packaged in
   `freehand/_internal/freehand/runtime/guardian_policy/` under the macOS app's Resources directory.

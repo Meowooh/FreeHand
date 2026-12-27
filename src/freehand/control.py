@@ -184,9 +184,9 @@ class HistoryIndex:
                         continue
         older = f"{first}:{start.offset}" if first else None
         if for_review:
-            inputs = (ev for ev in records if ev.get("kind") in ("user", "assistant", "rewind"))
-            messages = [(e["kind"], e["text"]) for e in export.timeline(d, inputs, first)
-                        if e["kind"] in ("user", "assistant") and not e.get("partial")]
+            kinds = {"user", "assistant", "rewind", "tool_call", "tool_result", "interrupt"}
+            inputs = (ev for ev in records if ev.get("kind") in kinds)
+            messages = list(approvals.review_messages(export.timeline(d, inputs, first)))
             return {"messages": messages, "older": older}
         if sent_only:
             # The composer needs full messages, including queued ones, but not the work between them.

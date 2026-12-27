@@ -36,14 +36,7 @@ def cargo(command, target, smoke):
 
 
 def omit(path, entries):
-    # Keep the locked dependency tree intact for development. The Apple
-    # Silicon bundle does not use Windows executables or Linux seccomp.
-    ignored = {"direct_url.json", "__pycache__", ".DS_Store"}
-    if Path(path).parts[-2:] == ("sandbox-runtime", "vendor"):
-        ignored.update(("srt-win", "seccomp"))
-    if "node_modules" in Path(path).parts:
-        ignored.update(name for name in entries if name.endswith((".map", ".d.ts")))
-    return ignored
+    return {"direct_url.json", "__pycache__", ".DS_Store"}
 
 
 def assemble(directory, cli, executable, smoke):
@@ -68,6 +61,8 @@ def assemble(directory, cli, executable, smoke):
                 LSMinimumSystemVersion=CONFIG["bundle"]["macOS"]["minimumSystemVersion"],
                 NSPrincipalClass="NSApplication", LSApplicationCategoryType="public.app-category.developer-tools")
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    helper = resources / "freehand/sandbox/freehand-codex-sandbox"
+    run("/usr/bin/codesign", "--force", "--timestamp=none", "--sign", "-", helper)
     run("/usr/bin/codesign", "--force", "--deep", "--timestamp=none", "--sign", "-", app)
     run("/usr/bin/codesign", "--verify", "--strict", "--deep", app)
     return app, binary
@@ -89,9 +84,17 @@ def verify_release(app, directory):
     env = dict(HOME=str(home), FREEHAND_HOME=str(home / ".freehand"), CFFIXED_USER_HOME=str(home),
                TMPDIR=str(home), LANG="en_US.UTF-8", PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
     cli = app / "Contents/Resources/freehand/freehand"
+    helper = cli.parent / "sandbox/freehand-codex-sandbox"
+    run("/usr/bin/codesign", "--verify", "--strict", helper)
+    run(helper, "--catalog", env=env, stdout=subprocess.DEVNULL)
+    if str(Path.home()).encode() + b"/" in helper.read_bytes() or (helper.parent / "node_modules").exists():
+        raise RuntimeError("Unexpected sandbox build path or dependencies")
     if subprocess.check_output([cli, "--version"], env=env, text=True).strip() != f"freehand {VERSION}":
         raise RuntimeError("Freehand version mismatch")
-    run(cli, "--check-permissions", env=env, timeout=150)
+    # Probe writes outside /tmp and TMPDIR, both writable under workspace-write.
+    with tempfile.TemporaryDirectory(dir=os.environ["FH_WORK"], prefix="check-") as tmp:
+        env.update(HOME=tmp, FREEHAND_HOME=tmp + "/.freehand", CFFIXED_USER_HOME=tmp)
+        run(cli, "--check-permissions", env=env, timeout=150)
 
 
 def integration(binary, directory):
@@ -132,7 +135,7 @@ def main():
         cargo("test", target, False)
         return
     cli = work / "dist" / "freehand"
-    if not (cli / "freehand").is_file() or not (cli / "sandbox/guard-runner.mjs").is_file():
+    if not (cli / "freehand").is_file() or not (cli / "sandbox/freehand-codex-sandbox").is_file():
         parser.error("Build the CLI with scripts/cli.sh first")
     cargo("build", target, args.smoke)
     with tempfile.TemporaryDirectory(prefix="fh-build-", suffix=".noindex", dir="/private/tmp") as tmp:

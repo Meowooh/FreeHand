@@ -4,9 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${FH_WORK:?Set FH_WORK to a private build directory}"
 [[ "$FH_WORK" = /* && "$FH_WORK" != / && "$(uname -m)" = arm64 && "$(uname -s)" = Darwin ]]
-test -x /opt/homebrew/bin/node
-test -r sandbox/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js
-pyflakes src tests .github/scripts desktop-tauri/scripts desktop-tauri/tests
+python sandbox/build.py
+pyflakes src tests .github/scripts desktop-tauri/scripts desktop-tauri/tests sandbox/build.py
 node --test desktop-tauri/tests/bridge.test.js tests/desktop_permissions.js
 node --check desktop-tauri/ui/smoke.js
 node --check desktop-tauri/ui/local.js
@@ -19,6 +18,7 @@ python desktop-tauri/scripts/bundle.py --test
   python -m pytest -q --tb=short tests/test_permissions.py tests/test_impact.py tests/test_daemon.py \
     tests/test_release_workflows.py desktop-tauri/tests/test_decision_key.py
   PYTHONPATH="$PWD/desktop-tauri/tests" python -m pytest -p tauri_guard -q --tb=short \
+    --basetemp="$(mktemp -d "$HOME/pytest-XXXXXXXX")" \
     desktop-tauri/tests/test_workspace.py tests/test_server.py tests/test_no_project.py \
     tests/test_workbench.py tests/test_web_server_extras.py tests/test_user_input.py
 )

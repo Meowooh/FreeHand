@@ -36,8 +36,9 @@ pub fn launch(bin: &Path, cwd: &Path, instance: &str) -> Result<Service> {
     if !bin.is_file() {
         return Err("找不到应用内的 Freehand CLI。请检查应用是否完整。");
     }
-    if !Path::new("/opt/homebrew/bin/node").is_file() {
-        return Err("沙箱需要 /opt/homebrew/bin/node。请先安装 Homebrew Node。");
+    let sandbox = bin.with_file_name("sandbox/freehand-codex-sandbox");
+    if !sandbox.is_file() {
+        return Err("找不到应用内的 Codex 沙箱。请检查应用是否完整。");
     }
     let mut child = Command::new(bin)
         .args(["web", "--background"])

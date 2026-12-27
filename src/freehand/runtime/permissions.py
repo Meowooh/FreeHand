@@ -196,6 +196,19 @@ def original_bash(command, env=None):
     return osutil.bash_argv(shell or "bash", command, env), env
 
 
+def details(context):
+    lines = []
+    if context.get("justification"):
+        lines.append(display_text(context["justification"]))
+    extra = context.get("additional_permissions") or {}
+    for access, label in (("read", "读取"), ("write", "读写")):
+        for path in extra.get("file_system", {}).get(access, []):
+            lines.append(label + " " + display_text(path))
+    if extra.get("network", {}).get("enabled"):
+        lines.append("本次命令允许联网")
+    return "\n".join(lines)
+
+
 def ask(context, request, project, *, uncertain=False, outage="", selection=None, connected=None):
     if not context or not context.get("command") or not project:
         return False, "missing or sensitive command context"
@@ -206,12 +219,12 @@ def ask(context, request, project, *, uncertain=False, outage="", selection=None
     if kind == "network":
         target = f"访问 {request['host']}:{request['port']}"
     elif kind == "command":
-        target = "执行可能" + request["reason"] + "的操作"
+        target = request["reason"]
     elif kind in ("file_read", "file_write"):
         target = ("读取 " if kind == "file_read" else "读写 ") + display_text(request["path"])
     else:
         return False, "unsupported permission"
-    message = (f"仅允许本条命令及其子进程{target}？\n\n项目\n{display_text(project)}"
+    message = (f"允许{target}？\n{details(context)}\n项目\n{display_text(Path(project).name or str(project))}"
                f"\n\n命令\n{display_text(context['command'])}")
     if outage:
         message = f"{outage}。已切换为「询问我」，沙箱仍开启。恢复后可重新选择「替我决定」。\n\n" + message

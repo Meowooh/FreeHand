@@ -13,14 +13,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 if __package__:
-    from . import auth, guardian, permissions, providers
+    from . import auth, codex_native, guardian, guardian_tools, permissions, providers
 else:
-    import auth, guardian, permissions, providers
+    import auth, codex_native, guardian, guardian_tools, permissions, providers
 
 KEY_ENV = "FREEHAND_DECISIONS_API_KEY"
 KEYCHAIN = ["-s", "Freehand Guard Decisions", "-a", "freehand-srt"]
@@ -123,18 +124,16 @@ class PlanPolicy:
             return self.settings
 
 
-def ask_api(key, body, policy=None):
+def ask_api(key, body, *, deadline=None):
     """Use Freehand's existing plan sign-in on the public Responses endpoint only."""
     plan = body["model"] == guardian.PLAN_MODEL
-    deadline = time.monotonic() + guardian.REVIEW_TIMEOUT
+    deadline = deadline or time.monotonic() + codex_native.catalog()["timeout"]
     try:
         token = auth.Store().access_token(timeout=5) if plan else key
         headers = {"Content-Type": "application/json", "User-Agent": auth.USER_AGENT,
                    "Authorization": "Bearer " + token}
         if plan:
             headers["Accept"] = "text/event-stream"
-            if policy is not None:
-                body["instructions"] = guardian.instructions(policy.get(token))
         req = urllib.request.Request(auth.RESOURCE + "/responses", json.dumps(body).encode(), headers)
         timeout = deadline - time.monotonic()
         if timeout <= 0:
@@ -160,7 +159,7 @@ def ask_api(key, body, policy=None):
         return None, "review unavailable"
 
 
-# Never send machine-generated project instructions, shell output, or credentials.
+# Keep credentials out of the transcript and investigation results.
 _SENSITIVE = re.compile(r"(?i)(?:\b(?:bearer|basic)\s+\S+|(?:https?://)[^/\s]+:[^/\s]+@|"
                         r"(?:password|passwd|api[_-]?key|token|secret|cookie|authorization)[\"']?\s*[:=]|"
                         r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-zA-Z0-9_\-]{8,}|"
@@ -182,61 +181,52 @@ def _message(text):
 
 def evidence(root, command, task):
     task = _message(task)
-    if not task or len(command) > 6000 or _SENSITIVE.search(command):
+    if not task or _SENSITIVE.search(command):
         return None
-    if len(task.encode("utf-8")) > guardian.MESSAGE_BYTES or _SENSITIVE.search(task):
+    if _SENSITIVE.search(task):
         task = ""  # Keep the local question usable without exporting private or partial instructions.
-    return {"project": root.name, "command": command, "task": task}
+    return {"project": root.name, "cwd": str(root), "command": command, "task": task}
 
 
 def review_facts(context, request):
-    # Guardian reserves space for user instructions before filling the remaining
-    # budget with recent assistant messages.
-    messages = context.get("messages") or [("user", context["task"])]
-    remaining = guardian.TRANSCRIPT_BYTES
-    kept = {}
+    # Codex allocates its own role and token budgets. Do not discard the
+    # task preceding a short "continue" or include machine-generated task text.
+    history = context.get("messages") or [("user", context["task"])]
+    messages = []
     omitted = context.get("omitted", False)
-    cutoff = 0
-    for i in reversed(range(len(messages))):
-        role, text = messages[i]
-        if role != "user":
-            continue
-        size = len(text.encode("utf-8"))
-        # An omitted user instruction might revoke an earlier authorization.
-        if not text or size > min(remaining, guardian.MESSAGE_BYTES) or _SENSITIVE.search(text):
-            omitted, cutoff = True, i + 1
-            break
-        kept[i] = (role, text)
-        remaining -= size
-    if not kept or next(iter(kept.values()))[1] != context["task"]:
-        return None
-    count = 0
-    for i in reversed(range(cutoff, len(messages))):
-        role, text = messages[i]
-        if role != "assistant":
-            continue
-        size = len(text.encode("utf-8"))
-        if (count >= guardian.RECENT_NON_USER or size > min(remaining, guardian.MESSAGE_BYTES)
-                or _SENSITIVE.search(text)):
+    for role, text in history:
+        if not text or _SENSITIVE.search(text):
             omitted = True
-            continue
-        kept[i] = (role, text)
-        remaining -= size
-        count += 1
-    return {"messages": [kept[i] for i in sorted(kept)], "earlier_messages_omitted": omitted,
-            "project": context.get("project", ""), "command": context.get("command", ""),
-            "requested_access": request}
+            if role in ("user", "answer"):
+                messages.clear()
+        elif role in ("user", "assistant", "answer", "bash"):
+            messages.append((role, text))
+    if next((text for role, text in reversed(messages) if role == "user"), None) != context["task"]:
+        return None
+    facts = {"messages": messages, "omitted": omitted, "command": context.get("command", ""),
+             "cwd": context.get("cwd") or str(Path.cwd()), "session_id": str(uuid.uuid4()),
+             "sandbox_permissions": context.get("sandbox_permissions", "use_default"),
+             "additional_permissions": context.get("additional_permissions"),
+             "justification": context.get("justification")}
+    if request.get("kind") == "network":
+        port = request["port"]
+        facts["network"] = {"host": request["host"], "port": port,
+                            "protocol": request.get("protocol", "https" if port == 443 else "http")}
+    return facts
 
 
 class Reviewer:
     def __init__(self, key, transport=None, *, plan=False):
         self.key = key
         self.plan = plan
-        policy = PlanPolicy() if plan else None
-        self.transport = transport or (lambda key, body: ask_api(key, body, policy))
+        self.policy = PlanPolicy() if plan and transport is None else None
+        self.transport = transport
         self.slots = threading.BoundedSemaphore(4)
         self.calls = 0
         self._lock = threading.Lock()
+
+    def _sensitive(self, text):
+        return _SENSITIVE.search(text) or (self.key and self.key in text)
 
     def review(self, context, request):
         if not self.plan and not self.key:
@@ -246,26 +236,34 @@ class Reviewer:
         facts = review_facts(context, request)
         if facts is None:
             return False, "uncertain"
-        encoded = json.dumps(facts, ensure_ascii=False)
-        if (self.key and self.key in encoded) or _SENSITIVE.search(encoded):
+        if self._sensitive(json.dumps(facts, ensure_ascii=False)):
             return False, "sensitive context"
         if not self.slots.acquire(blocking=False):
             return False, "review capacity exceeded"
+        connected = context.get("connected") or (lambda: True)
+
+        def send(body):
+            if self.transport:
+                return self.transport(self.key, body)
+            return ask_api(self.key, body, deadline=deadline)
+
         try:
-            body = guardian.payload(facts, plan=self.plan)
+            deadline = time.monotonic() + codex_native.catalog()["timeout"]
+            policy = self.policy.get(auth.Store().access_token(timeout=5)) if self.policy else None
+            body = guardian.payload(facts, plan=self.plan, auto_review=policy)
             with self._lock:
                 self.calls += 1
-            response, error = self.transport(self.key, body)
-            if error:
-                return False, error
-            allowed, reason = guardian.decide(response)
-            if reason.startswith("denied:") and (_SENSITIVE.search(reason) or (self.key and self.key in reason)):
+            with guardian_tools.Investigation(facts["cwd"], deadline, connected, self._sensitive) as tools:
+                allowed, reason = guardian.review(body, send, tools, context.get("investigating"))
+            if reason.startswith("denied:") and self._sensitive(reason):
                 reason = "denied"
             return allowed, reason
-        except (ValueError, UnicodeError):
+        except auth.AuthError:
+            return False, "HTTP 401"
+        except (ValueError, UnicodeError, KeyError, TypeError, AttributeError):
             return False, "invalid response"
         except Exception:
-            return False, "review unavailable"
+            return False, "review unavailable" if connected() else "request superseded"
         finally:
             self.slots.release()
 
@@ -326,7 +324,8 @@ class OnDemandReviewer:
             if self.paused or self._reviewer is not reviewer:
                 return False, "review paused"
             if allowed or reason.startswith("denied:") or reason in (
-                    "denied", "uncertain", "review capacity exceeded", "sensitive context", "missing context"):
+                    "denied", "uncertain", "review capacity exceeded", "sensitive context", "missing context",
+                    "request superseded"):
                 return allowed, reason
             self.paused = True
             if self.interactive:
@@ -360,7 +359,17 @@ def adjudicate(reviewer, req, *, interactive):
     history = getattr(reviewer, "history", None)
     if context and context.get("task") and selection is not None and history:
         context = history(selection, context)
-    allowed, reason = reviewer.review(context, request)
+    def connected():
+        if req.get("connected") and not req["connected"]():
+            return False
+        return selection is None or (not selection.changed and selection.mode == "auto"
+                                     and context.get("revision", 0) == selection.revision)
+
+    panel = selection.panel if selection is not None else None
+    with panel.reviewing(project) if panel is not None and context else nullcontext() as investigating:
+        if context:
+            context = {**context, "connected": connected, "investigating": investigating}
+        allowed, reason = reviewer.review(context, request)
     if selection is not None and (selection.changed or (context and context.get("revision", 0) != selection.revision)):
         return False, "permission mode changed"
     if interactive and not allowed and reason.startswith("outage: "):
@@ -379,13 +388,13 @@ def adjudicate(reviewer, req, *, interactive):
 
 @contextmanager
 def broker(directory: Path, reviewer: Reviewer, *, interactive=False):
-    """Only the trusted SRT wrapper sees the ephemeral token. Bash sees neither socket nor token."""
+    """Only the native Codex host sees the ephemeral token. Bash sees neither socket nor token."""
     token = secrets.token_urlsafe(32)
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.request.settimeout(3)
             try:
-                req = json.loads(self.rfile.readline(65537))
+                req = json.loads(self.rfile.readline(4 * 1024 * 1024))
                 if not secrets.compare_digest(req["token"], token):
                     return
                 # Exactly one message is sent per connection. Readability now means
@@ -406,7 +415,7 @@ def broker(directory: Path, reviewer: Reviewer, *, interactive=False):
         worker.start()
         try:
             yield {"socket": path, "token": token, "interactive": interactive,
-                   "review_timeout_ms": guardian.REVIEW_TIMEOUT * 1000}
+                   "review_timeout_ms": codex_native.catalog()["timeout"] * 1000}
         finally:
             server.shutdown()
             worker.join()

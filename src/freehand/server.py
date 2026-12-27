@@ -298,8 +298,8 @@ class Hub:
             return any(c.busy or c.shell_proc is not None for c in self.controllers.values())
 
     def resume_desktop(self, code: str) -> None:
-        from freehand.runtime import srt_policy
-        if (not self.desktop_id or self.desktop_id != code or not srt_policy.active()
+        from freehand.runtime import codex_sandbox
+        if (not self.desktop_id or self.desktop_id != code or not codex_sandbox.active()
                 or permissions.default_mode() == "full" or not self.permission_lock.acquire(blocking=False)):
             raise ApiError(409, "This service is not available for handoff.")
         try:

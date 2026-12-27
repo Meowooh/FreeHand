@@ -66,8 +66,8 @@
   await changePermissions("ask");
   checks.permissions = view.state.permission_mode === "ask" && $("permissions").dataset.mode === "ask";
   const shell = await api("/api/sessions/" + id + "/shell",
-    { command:"cat sample.txt && printf 'local' > echo.txt && ! cat ../outside 2>/dev/null", share:false });
-  checks.shell = shell.rc === 0 && shell.output === "Freehand attachment";
+    { command:"cat sample.txt && printf 'local' > echo.txt && cat ../outside", share:false });
+  checks.shell = shell.rc === 0 && shell.output === "Freehand attachmentnot in this project";
   const endpoint = "/api/workbench/terminal";
   const term = await api(endpoint, { action:"start", session:id });
   try {

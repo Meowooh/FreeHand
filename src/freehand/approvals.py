@@ -1,16 +1,42 @@
 """Desktop adapter for Guardian. Only a live prompt can create a remembered grant."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
 import secrets
+import shlex
 import threading
 import time
 import weakref
 
 from freehand import session
-from freehand.runtime import auth, decisions, guardian, permissions
+from freehand.runtime import auth, codex_sandbox, decisions, guardian, permissions
+
+
+def review_messages(entries):
+    for item in entries:
+        kind = item["kind"]
+        if kind in ("user", "assistant") and not item.get("partial"):
+            yield kind, item["text"]
+            continue
+        result = item.get("result")
+        args = item.get("args") or {}
+        if not result or args.get("_partial"):
+            continue
+        if kind == "bash" and isinstance(args.get("command"), str):
+            # Freehand stores raw stdout in a separate file. Do not follow a
+            # path from the journal, or give tool output user provenance.
+            record = {"cmd": args["command"], "exit_code": result.get("exit_code"),
+                      "killed": result.get("killed", False)}
+            yield "bash", json.dumps(record, ensure_ascii=False)
+        elif kind == "request_user_input" and args.get("wait") is True:
+            # Only blocking replies arrive as tool results. Nonblocking replies
+            # are delivered by Questions.answer as ordinary user messages.
+            data = json.loads(result.get("result") or "{}")
+            if data.get("status") == "answered":
+                yield "answer", json.dumps(data["answers"], ensure_ascii=False)
 
 
 def review_history(selection, context):
@@ -65,7 +91,9 @@ def settings():
     plan = decisions.use_plan()
     return {"source": "plan" if plan else "key" if plan is False else "unavailable",
             "model": guardian.PLAN_MODEL if plan else guardian.KEY_MODEL,
-            "rules": [{"id": key, "project": rule["project"], "target": rule["target"]}
+            "network_access": codex_sandbox.network_access(),
+            "rules": [{"id": key, "project": rule["project"], "target": rule["target"],
+                       "command": bool(rule.get("prefix"))}
                       for key, rule in _saved().items() if isinstance(rule, dict)
                       and all(isinstance(rule.get(k), str) for k in ("project", "target"))]}
 
@@ -78,10 +106,16 @@ def revoke(key):
 
 def _target(request):
     if request["kind"] == "network":
-        return f"{request['host']}:{request['port']}"
-    if request["kind"] in ("file_read", "file_write"):
-        return permissions.display_text(request["path"])
+        protocol = request.get("protocol", "")
+        standard = {"https": 443, "http": 80}.get(protocol) == request["port"]
+        label = "" if not protocol or standard else protocol + "://"
+        return f"{label}{request['host']}:{request['port']}"
     return request["reason"]
+
+
+def _network_key(project, request):
+    # Existing HTTPS/443 and HTTP/80 grants retain their previous identities.
+    return _rule_id(project, _target(request))
 
 
 def _rule_id(root, target):
@@ -99,13 +133,27 @@ class Panel:
         self._chat = weakref.ref(controller)
         self.lock = threading.Lock()
         self.pending = {}
+        self.reviews = {}
         self.grants = set()
+        self.command_grants = {}
+
+    def prefixes(self, project):
+        try:
+            with self.lock:
+                rules = dict(self.command_grants)
+            for key, item in _saved().items():
+                if isinstance(item, dict) and item.get("prefix"):
+                    rules[key] = item["prefix"]
+            return [p for key, p in rules.items() if isinstance(p, list) and all(isinstance(w, str) for w in p)
+                    and _rule_id(project, p) == key]
+        except (OSError, session.SettingsError):
+            return []
 
     def remembered(self, project, request):
         if request["kind"] != "network":
             return False
         try:
-            key = _rule_id(project, _target(request))
+            key = _network_key(project, request)
             with self.lock:
                 if key in self.grants:
                     return True
@@ -116,7 +164,36 @@ class Panel:
     def current(self):
         with self.lock:
             item = next(iter(self.pending.values()), None)
-            return item["display"] if item else None
+            return item["display"] if item else next(iter(self.reviews.values()), None)
+
+    @contextmanager
+    def reviewing(self, project):
+        # Progress never creates a prompt ID that can authorize a command.
+        chat = self._chat()
+        if chat is None or chat.closed:
+            yield None
+            return
+        root = session.project_path(session.info(chat.dir))
+        label = permissions.display_text(Path(root).name if root else str(project))
+        ident = secrets.token_hex(16)
+        status = {"id": ident, "kind": "review", "project": label}
+
+        def investigating():
+            with self.lock:
+                if self.reviews.get(ident) is not status:
+                    return
+                self.reviews[ident] = {**status, "id": ident + "-tools", "investigating": True}
+            self._emit()
+
+        with self.lock:
+            self.reviews[ident] = status
+        try:
+            self._emit()
+            yield investigating
+        finally:
+            with self.lock:
+                self.reviews.pop(ident, None)
+            self._emit()
 
     def _emit(self):
         chat = self._chat()
@@ -131,9 +208,13 @@ class Panel:
 
     def cancel(self):
         with self.lock:
+            reviewing = bool(self.reviews)
+            self.reviews.clear()
             for item in self.pending.values():
                 item["answer"] = "deny"
                 item["ready"].set()
+        if reviewing:
+            self._emit()
 
     def answer(self, ident, answer):
         with self.lock:
@@ -151,10 +232,13 @@ class Panel:
         kind = request["kind"]
         target = _target(request)
         label = permissions.display_text(Path(root).name if root else str(project))
-        key = _rule_id(project, target) if kind == "network" else None
+        prefix = request.get("prefix_rule") if kind == "command" else None
+        key = _network_key(project, request) if kind == "network" else _rule_id(project, prefix) if prefix else None
+        prefix_label = permissions.display_text(shlex.join(prefix)) if prefix else ""
         ident = secrets.token_hex(16)
         display = {"id": ident, "project": label, "target": target, "kind": kind,
                    "command": permissions.display_text(context["command"]),
+                   "prefix": prefix_label, "details": permissions.details(context),
                    "outage": outage, "uncertain": uncertain, "remember": bool(key and root)}
         choices = ["deny", "once"]
         if key:
@@ -183,10 +267,16 @@ class Panel:
             answer = item["answer"]
             if answer == "session":
                 with self.lock:
-                    self.grants.add(key)
+                    if prefix:
+                        self.command_grants[key] = prefix
+                    else:
+                        self.grants.add(key)
             if answer == "project":
                 try:
-                    _update(key, {"project": label, "target": target})
+                    rule = {"project": label, "target": prefix_label or target}
+                    if prefix:
+                        rule["prefix"] = prefix
+                    _update(key, rule)
                 except session.SettingsError as exc:
                     self.notify(str(exc))
                     return False, "could not save rule"

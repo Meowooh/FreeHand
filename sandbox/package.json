@@ -1,7 +1,0 @@
-{
-  "name": "freehand-project-sandbox",
-  "private": true,
-  "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.84"
-  }
-}

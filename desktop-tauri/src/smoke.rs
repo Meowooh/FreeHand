@@ -177,7 +177,7 @@ fn initial(page: &WebviewWindow) -> Result<()> {
         .map_err(|_| "open General")?;
     wait(
         page,
-        "Decision API missing status and native add action",
+        "Guardian API key missing status and native add action",
         "document.querySelector('[data-decision-key=missing] button')?.textContent.includes('添加密钥') && \
          !document.querySelector('[data-decision-key] input')",
     )?;
@@ -185,7 +185,7 @@ fn initial(page: &WebviewWindow) -> Result<()> {
         .map_err(|_| "add decision key")?;
     wait(
         page,
-        "Decision API configured with a private native field",
+        "Guardian API key configured with a private native field",
         "document.querySelector('[data-decision-key=configured] button')?.textContent.includes('更换密钥') && \
          document.querySelector('[data-decision-key] .has')?.textContent === '已配置'",
     )?;
@@ -196,7 +196,7 @@ fn initial(page: &WebviewWindow) -> Result<()> {
     .map_err(|_| "replace decision key")?;
     wait(
         page,
-        "Decision API replacement without exposing the input",
+        "Guardian API key replacement without exposing the input",
         "document.querySelector('[data-decision-key=configured] .what span')?.textContent.includes('密钥已保存') && \
          !document.body.textContent.includes('local test fixture')",
     )?;
@@ -225,7 +225,7 @@ fn initial(page: &WebviewWindow) -> Result<()> {
         ("session and authenticated SSE", "window.__checks?.sse"),
         ("session permission switch", "window.__checks?.permissions"),
         (
-            "sandboxed shell, permitted write and denied parent",
+            "sandboxed shell, workspace write and parent read",
             "window.__checks?.shell",
         ),
         ("bundled interactive PTY", "window.__checks?.terminal"),

@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from freehand import access
-from freehand.runtime import decisions, permissions, srt_policy
+from freehand.runtime import decisions, permissions, codex_sandbox
 
 
 @pytest.fixture(autouse=True)
@@ -18,5 +18,5 @@ def web_guard(monkeypatch):
     folder = access.sandbox_dir()
     reviewer = decisions.OnDemandReviewer(interactive=False)
     with permissions.launch("auto", None, reviewer):
-        with srt_policy.session(None, folder, folder / "guard-runner.mjs", reviewer):
+        with codex_sandbox.session(None, folder, folder / "freehand-codex-sandbox", reviewer):
             yield

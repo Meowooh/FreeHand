@@ -97,12 +97,12 @@ def test_desktop_proof_is_separate_from_api_authorization(client):
 
 
 def test_desktop_handoff_revokes_only_idle_full_access(client, monkeypatch):
-    from freehand.runtime import permissions, srt_policy
+    from freehand.runtime import permissions, codex_sandbox
     hub = client.hub
     hub.desktop_id = "installation"
     endpoint = "/api/desktop-resume"
     data = {"desktop": "installation"}
-    monkeypatch.setattr(srt_policy, "active", lambda: True)
+    monkeypatch.setattr(codex_sandbox, "active", lambda: True)
     with permissions.launch("auto", lambda: None):
         chat = hub.create(None)
         chat.agent.set_permission_mode("full")  # no tool is run
@@ -118,10 +118,10 @@ def test_desktop_handoff_revokes_only_idle_full_access(client, monkeypatch):
         assert chat.agent.permission_mode == "full"
         assert client.request(endpoint, data)[0] == 200
         assert chat.agent.permission_mode == "ask"
-        monkeypatch.setattr(srt_policy, "active", lambda: False)
+        monkeypatch.setattr(codex_sandbox, "active", lambda: False)
         assert client.request(endpoint, data)[0] == 409
     with permissions.launch("full", lambda: None):
-        monkeypatch.setattr(srt_policy, "active", lambda: True)
+        monkeypatch.setattr(codex_sandbox, "active", lambda: True)
         assert client.request(endpoint, data)[0] == 409
 
 
